@@ -8,7 +8,7 @@
 
 **⚠️ WARNING: USE AT YOUR OWN RISK. It is highly recommended to test this tool using a secondary or backup SD card first before modifying your primary library.**
 
-A comprehensive, power-user cross-platform GUI utility built in Python for managing, organizing, and syncing legally backed-up Game Boy, Game Boy Color, Game Boy Advance, and Nintendo 64 ROMs to EverDrive flash cartridges (including EDGB, GBOS, GBCSYS, ED64, GBASYS, and EDGBA / GBA Pro). 
+A comprehensive, power-user cross-platform GUI utility built in Python for managing, organizing, and syncing legally backed-up Game Boy, Game Boy Color, Game Boy Advance, Nintendo 64, SNES, NES, and Sega Genesis / Master System / Game Gear / 32X ROMs to EverDrive & FXPAK flash cartridges (including `EDGB`, `GBOS`, `GBCSYS`, `ED64`, `GBASYS`, `EDGBA`, `sd2snes`, `SPED`, `EDN8`, and `MEGA`). 
 
 <img src="assets/Screenshot.png" width="400" alt="EverDrive Sync Tool GUI">
 
@@ -30,7 +30,7 @@ EverDrive cartridges often exhibit specific quirks such as requiring FAT32 alpha
   - **Folders Last**: Checkbox to group your game files at the top of the menu and push system/sub-folders to the bottom.
   - **Recent Additions**: Checkbox to sort generated folders (like `[ROM Hacks]` or `[New Additions]`) by *Date Added* descending, instead of alphabetical, guaranteeing newly downloaded hacks show up first.
   - **Favorites Prefixing**: Automatically detects a `favorites.txt` in your Source folder. If found, it prefixes the filenames of any matching games with `!` so they get physically forced to the very top of the root SD card menu.
-- **1G1R (1 Game 1 ROM) Filter**: Filters large "No-Intro" sets down to just one version per game, favoring regions in a customizable priority (USA > World > Europe > Japan), and preferring newer revisions, bugfixes, and translation hacks over original base ROMs.
+- **1G1R (1 Game 1 ROM) Filter**: Filters large "No-Intro" sets down to just one version per game, favoring regions in a customizable priority (USA > World > Europe > Japan), preferring newer revisions, bugfixes, and translation hacks over original base ROMs, and offering optional **Exclude Betas/Protos/Demos** and **Exclude Unlicensed/Pirate** toggles.
 - **ROM Naming Sanitizer**:
   - Un-nests trailing suffixes. Restructures titles like *"The Legend of Zelda"* to *"Legend of Zelda, The"* for perfect alphabetical sorting.
   - Cleans up cluttered No-Intro tags such as `(Rev A)`, `(USA, Europe)`, and `[!]`.
@@ -48,10 +48,13 @@ EverDrive cartridges often exhibit specific quirks such as requiring FAT32 alpha
 - **Free-Space Pre-Flight**: Refuses to start a sync the SD card can't hold, instead of failing halfway through with a full card.
 - **Verify Writes**: Optional read-back verification of every file written to the SD card — catches silent corruption from failing or counterfeit cards.
 - **Orphaned Save Handling**: Warns about saves whose ROM no longer exists; optionally archives them into the PC backup (`Saves_Backup/Orphaned/`) instead of leaving them stranded on the card.
-- **No-Intro DAT Verification**: Point the tool at a Logiqx `.dat` file and every source ROM's CRC32 is checked against it during the sync — modified, corrupt, or duplicate ROMs are called out in the log.
+- **SD Card Auto-Detect**: Click **Detect** next to the SD Card field (or run `--detect-sd`) to automatically locate mounted EverDrive/FXPAK cards across Windows, macOS, and Linux.
+- **Restore Snapshot Picker**: Choose a specific timestamped snapshot from the GUI dropdown next to **Restore saves** (or pass `--restore-snapshot NAME` / `--list-snapshots` on the CLI), instead of always restoring the newest one.
+- **No-Intro DAT Verification (with CRC Cache)**: Point the tool at a Logiqx `.dat` file and every source ROM's CRC32 is checked against it during the sync — modified, corrupt, or duplicate ROMs are called out in the log. Computed CRCs are cached in `Saves_Backup/crc_cache.json` by `(size, mtime)` so subsequent syncs skip re-hashing unchanged ROMs.
+- **Open Backup & Last Log**: Quick-action buttons open `Saves_Backup/` or `Saves_Backup/last_sync.log` directly in your OS file manager or text viewer.
 - **End-of-Sync Summary**: One closing line with totals — files copied (and MB written), moved, removed, renamed — so big syncs can be sanity-checked at a glance.
 - **Cancel Button**: Safely stop a running sync after the current file finishes, instead of yanking the card mid-write.
-- **Headless CLI Mode**: Run syncs from the command line or scripts — `python sync_everdrive.py --source ~/ROMs --dest /Volumes/EVERDRIVE --yes` (see `--help` for all options, including `--dry-run`).
+- **True Headless CLI Mode**: Run syncs from the command line or scripts without `tkinter`/`customtkinter` installed — `python sync_everdrive.py --source ~/ROMs --dest /Volumes/EVERDRIVE --yes` (see `--help` for all options, including `--dry-run`, `--detect-sd`, `--list-snapshots`, and `--restore-snapshot`).
 - **Auto-Eject**: Optionally eject the SD card automatically after a successful sync (macOS & Windows; flushes filesystem buffers on Linux).
 - **Sync Reports**: Every real sync writes its full log to `Saves_Backup/last_sync.log` so you can audit what was changed afterwards (dry runs write nothing, not even the log).
 
