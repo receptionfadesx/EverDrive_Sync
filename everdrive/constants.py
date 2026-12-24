@@ -6,4 +6,6 @@ CONFIG_FILE = os.path.expanduser("~/.everdrive_sync_config.json")
 
 SAVE_EXTS = {".sav", ".srm", ".rtc", ".fla", ".eep", ".sra", ".snap"}
 
+ALL_ROM_EXTS = {".gb", ".gbc", ".gba", ".z64", ".n64", ".v64"}
+
 BACKUP_SNAPSHOT_RE = re.compile(r'^\d{4}-\d{2}-\d{2}_\d{6}$')

@@ -1,5 +1,5 @@
 """ROM name normalisation, region filtering, and series grouping."""
-# pylint: disable=too-many-branches,too-many-statements
+# pylint: disable=too-many-branches,too-many-statements,too-many-locals
 import re
 import unicodedata
 import itertools
@@ -22,9 +22,13 @@ def sanitize_fat32(name):
 
 
 def get_clean_rom_name(base_name, preserve_tags=False):
+    """Normalize a ROM base filename into a FAT32-safe display name."""
     clean = base_name
     suffix = ""
-    if re.search(r'(?i)(Hack|Translation|Patched)', clean):
+    if (
+        re.search(r'(?i)\b(Hack|Translation|Patched)\b', clean)
+        and not re.search(r'(?i)\[Hack\]', clean)
+    ):
         suffix = " [Hack]"
 
     if not preserve_tags:
@@ -42,13 +46,22 @@ def get_clean_rom_name(base_name, preserve_tags=False):
 
     match = re.match(r'(?i)^The\s+(.+)$', clean)
     if match:
-        clean = match.group(1) + ", The"
+        rest = match.group(1)
+        if preserve_tags:
+            tag_match = re.search(r'\s+(\([^)]*\)|\[[^\]]*\])', rest)
+            if tag_match:
+                clean = rest[:tag_match.start()] + ", The" + rest[tag_match.start():]
+            else:
+                clean = rest + ", The"
+        else:
+            clean = rest + ", The"
 
     final = (clean + suffix).strip()
     return sanitize_fat32(final) if final else sanitize_fat32(base_name)
 
 
 def get_fuzzy_title(base_name):
+    """Return a lowercased, tag-stripped title key for fuzzy ROM/save matching."""
     t = re.sub(r'^!+\s*', '', base_name)
     t = re.sub(r'\s*\([^)]+\)\s*', ' ', t)
     t = re.sub(r'\s*\[[^\]]+\]\s*', ' ', t)
@@ -58,6 +71,7 @@ def get_fuzzy_title(base_name):
 
 
 def get_best_region_games(files, usa=True, world=True, eur=True, jpn=True):
+    """Select the single best ROM per title using region, revision, and status priority."""
     best_games = []
     grouped = {}
 
@@ -69,40 +83,45 @@ def get_best_region_games(files, usa=True, world=True, eur=True, jpn=True):
 
     for clean, group in grouped.items():
         best_game = None
-        best_score = 999
+        best_score = 9999
 
         for f in group:
             name = f.stem
             score = 500
 
-            if re.search(r'\(USA', name):
+            if re.search(r'\([^)]*\bUSA\b', name):
                 if usa:
-                    score = 10
+                    score = 100
                 else:
                     continue
-            elif re.search(r'\(World', name):
+            elif re.search(r'\([^)]*\bWorld\b', name):
                 if world:
-                    score = 20
+                    score = 200
                 else:
                     continue
-            elif re.search(r'\(Europe', name):
+            elif re.search(r'\([^)]*\bEurope\b', name):
                 if eur:
-                    score = 30
+                    score = 300
                 else:
                     continue
-            elif re.search(r'\(Japan', name):
+            elif re.search(r'\([^)]*\bJapan\b', name):
                 if jpn:
-                    score = 80
+                    score = 800
                 else:
                     continue
             else:
-                score = 50
+                score = 500
+
+            if re.search(r'(?i)\((Beta|Proto|Demo|Sample|Unl)\b', name):
+                score += 50
 
             rev_match = re.search(r'\(Rev ([0-9]+|[A-Z]+)\)', name)
             if rev_match:
                 rev = rev_match.group(1)
-                if rev in ['1', 'A']:
-                    score -= 1
+                if rev.isdigit():
+                    score -= min(int(rev), 20)
+                elif len(rev) == 1 and rev.isalpha():
+                    score -= min(ord(rev) - ord('A') + 1, 20)
                 else:
                     score -= 2
 
@@ -135,6 +154,7 @@ KNOWN_SERIES = [
 
 
 def get_series_groups(files):
+    """Map absolute ROM paths to a franchise or shared-prefix series folder name."""
     mapping = {str(f.absolute()): "" for f in files}
     if len(files) < 2:
         return mapping

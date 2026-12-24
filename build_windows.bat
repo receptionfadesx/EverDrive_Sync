@@ -1,6 +1,6 @@
 @echo off
 cd /d "%~dp0"
-echo Building Sync EverDrive GB X7 for Windows...
+echo Building Sync Tool for EverDrive (GB/GBA/64) for Windows...
 
 :: Check if virtual environment exists, if not try to create one
 if not exist .venv\ (

@@ -1,5 +1,6 @@
 """Headless (CLI) adapter — lets the sync engine run without a tkinter window."""
 # pylint: disable=missing-function-docstring,too-many-positional-arguments
+# pylint: disable=too-many-instance-attributes
 import argparse
 import threading
 
@@ -74,11 +75,20 @@ class HeadlessApp(SyncApp):
                 config = load_config_file(CONFIG_FILE)
             cfg = get_profile(config, wanted) or blank_profile()
             self.active_profile = (
-                wanted or config.get("ActiveProfile") or getattr(self, "active_profile", DEFAULT_PROFILE_NAME))
+                wanted
+                or config.get("ActiveProfile")
+                or getattr(self, "active_profile", DEFAULT_PROFILE_NAME)
+            )
         cfg_opts = cfg.get("Options") if isinstance(cfg.get("Options"), dict) else {}
 
         def opt(key, default):
             return bool(cfg_opts.get(key, default))
+
+        def resolve(arg_attr, key, default):
+            val = getattr(args, arg_attr, None)
+            if val is not None:
+                return bool(val)
+            return opt(key, default)
 
         source = args.source or cfg.get("Source") or ""
         hacks = args.hacks or cfg.get("Hacks") or ""
@@ -94,48 +104,29 @@ class HeadlessApp(SyncApp):
         self.txt_dat = _StaticEntry(dat)
 
         # Reorganise / structure
-        self.chk_reorganize_var = _StaticVar(
-            opt("Reorganize", True) and not getattr(args, "no_reorg", False))
-        self.chk_type_var = _StaticVar(
-            opt("TypeFolders", True) and not getattr(args, "no_type", False))
-        self.chk_series_var = _StaticVar(
-            opt("SeriesFolders", True) and not getattr(args, "no_series", False))
-        self.chk_az_var = _StaticVar(
-            opt("AZFolders", True) and not getattr(args, "no_az", False))
+        self.chk_reorganize_var = _StaticVar(resolve("reorg", "Reorganize", True))
+        self.chk_type_var = _StaticVar(resolve("type_folders", "TypeFolders", True))
+        self.chk_series_var = _StaticVar(resolve("series", "SeriesFolders", True))
+        self.chk_az_var = _StaticVar(resolve("az", "AZFolders", True))
 
         # 1G1R filter
-        self.chk_1g1r_var = _StaticVar(
-            getattr(args, "one_game_one_rom", False) or opt("OneGameOneRom", False))
-        self.chk_usa_var = _StaticVar(
-            opt("RegionUSA", True) and not getattr(args, "no_usa", False))
-        self.chk_world_var = _StaticVar(
-            opt("RegionWorld", True) and not getattr(args, "no_world", False))
-        self.chk_eur_var = _StaticVar(
-            opt("RegionEurope", True) and not getattr(args, "no_europe", False))
-        self.chk_jpn_var = _StaticVar(
-            opt("RegionJapan", True) and not getattr(args, "no_japan", False))
+        self.chk_1g1r_var = _StaticVar(resolve("one_game_one_rom", "OneGameOneRom", False))
+        self.chk_usa_var = _StaticVar(resolve("usa", "RegionUSA", True))
+        self.chk_world_var = _StaticVar(resolve("world", "RegionWorld", True))
+        self.chk_eur_var = _StaticVar(resolve("europe", "RegionEurope", True))
+        self.chk_jpn_var = _StaticVar(resolve("japan", "RegionJapan", True))
 
         # Misc options
-        self.chk_zip_var = _StaticVar(
-            getattr(args, "extract_zips", False) or opt("ExtractZips", False))
-        self.chk_tags_var = _StaticVar(
-            opt("KeepTags", True) and not getattr(args, "no_tags", False))
-        self.chk_backups_var = _StaticVar(
-            opt("Backups", True) and not getattr(args, "no_backup", False))
-        self.chk_restore_var = _StaticVar(
-            getattr(args, "restore", False) or opt("Restore", False))
-        self.chk_folders_last_var = _StaticVar(
-            getattr(args, "folders_last", False) or opt("FoldersLast", False))
-        self.chk_recent_var = _StaticVar(
-            getattr(args, "sort_recent", False) or opt("SortRecent", False))
-        self.chk_fav_var = _StaticVar(
-            getattr(args, "favorites", False) or opt("Favorites", False))
-        self.chk_eject_var = _StaticVar(
-            getattr(args, "eject", False) or opt("Eject", False))
-        self.chk_verify_var = _StaticVar(
-            getattr(args, "verify", False) or opt("VerifyWrites", False))
-        self.chk_orphans_var = _StaticVar(
-            getattr(args, "archive_orphans", False) or opt("ArchiveOrphans", False))
+        self.chk_zip_var = _StaticVar(resolve("extract_zips", "ExtractZips", False))
+        self.chk_tags_var = _StaticVar(resolve("tags", "KeepTags", True))
+        self.chk_backups_var = _StaticVar(resolve("backup", "Backups", True))
+        self.chk_restore_var = _StaticVar(resolve("restore", "Restore", False))
+        self.chk_folders_last_var = _StaticVar(resolve("folders_last", "FoldersLast", False))
+        self.chk_recent_var = _StaticVar(resolve("sort_recent", "SortRecent", False))
+        self.chk_fav_var = _StaticVar(resolve("favorites", "Favorites", False))
+        self.chk_eject_var = _StaticVar(resolve("eject", "Eject", False))
+        self.chk_verify_var = _StaticVar(resolve("verify", "VerifyWrites", False))
+        self.chk_orphans_var = _StaticVar(resolve("archive_orphans", "ArchiveOrphans", False))
         # Deliberately NOT read from saved config: a leftover GUI dry-run
         # toggle silently turning every scripted sync into a no-op is worse
         # than requiring the explicit flag.
@@ -152,7 +143,7 @@ class HeadlessApp(SyncApp):
 
     # No-op overrides for every tkinter/UI call in the parent class ----------
 
-    def after(self, _ms, func=None, *_args):
+    def after(self, _ms, func=None, *_args):  # pylint: disable=keyword-arg-before-vararg
         if func is not None:
             func(*_args)
 
@@ -211,34 +202,90 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              " explicit flags still override its values")
     parser.add_argument("--list-profiles", action="store_true",
                         help="List saved profiles and exit")
-    parser.add_argument("--no-reorg", action="store_true", help="Disable auto-reorganise")
-    parser.add_argument("--no-type", action="store_true",
+    parser.add_argument("--reorg", dest="reorg", action="store_true", default=None,
+                        help="Enable auto-reorganise")
+    parser.add_argument("--no-reorg", dest="reorg", action="store_false", default=None,
+                        help="Disable auto-reorganise")
+    parser.add_argument("--type", dest="type_folders", action="store_true", default=None,
+                        help="Separate systems into GB/GBC/GBA/N64 folders")
+    parser.add_argument("--no-type", dest="type_folders", action="store_false", default=None,
                         help="Don't separate systems into GB/GBC/GBA/N64 folders")
-    parser.add_argument("--no-series", action="store_true",
+    parser.add_argument("--series", dest="series", action="store_true", default=None,
+                        help="Enable automatic series folders")
+    parser.add_argument("--no-series", dest="series", action="store_false", default=None,
                         help="Disable automatic series folders")
-    parser.add_argument("--1g1r", dest="one_game_one_rom", action="store_true",
+    parser.add_argument("--1g1r", dest="one_game_one_rom", action="store_true", default=None,
                         help="Apply 1G1R region filter")
-    parser.add_argument("--no-usa", action="store_true", help="1G1R: exclude USA region")
-    parser.add_argument("--no-world", action="store_true", help="1G1R: exclude World region")
-    parser.add_argument("--no-europe", action="store_true", help="1G1R: exclude Europe region")
-    parser.add_argument("--no-japan", action="store_true", help="1G1R: exclude Japan region")
-    parser.add_argument("--extract-zips", action="store_true", help="Extract zip archives")
-    parser.add_argument("--no-tags", action="store_true",
+    parser.add_argument("--no-1g1r", dest="one_game_one_rom", action="store_false", default=None,
+                        help="Disable 1G1R region filter")
+    parser.add_argument("--usa", dest="usa", action="store_true", default=None,
+                        help="1G1R: include USA region")
+    parser.add_argument("--no-usa", dest="usa", action="store_false", default=None,
+                        help="1G1R: exclude USA region")
+    parser.add_argument("--world", dest="world", action="store_true", default=None,
+                        help="1G1R: include World region")
+    parser.add_argument("--no-world", dest="world", action="store_false", default=None,
+                        help="1G1R: exclude World region")
+    parser.add_argument("--europe", dest="europe", action="store_true", default=None,
+                        help="1G1R: include Europe region")
+    parser.add_argument("--no-europe", dest="europe", action="store_false", default=None,
+                        help="1G1R: exclude Europe region")
+    parser.add_argument("--japan", dest="japan", action="store_true", default=None,
+                        help="1G1R: include Japan region")
+    parser.add_argument("--no-japan", dest="japan", action="store_false", default=None,
+                        help="1G1R: exclude Japan region")
+    parser.add_argument("--extract-zips", dest="extract_zips", action="store_true", default=None,
+                        help="Extract zip archives")
+    parser.add_argument(
+        "--no-extract-zips", dest="extract_zips", action="store_false", default=None,
+        help="Don't extract zip archives",
+    )
+    parser.add_argument("--tags", dest="tags", action="store_true", default=None,
+                        help="Keep No-Intro tags like (USA) in ROM names")
+    parser.add_argument("--no-tags", dest="tags", action="store_false", default=None,
                         help="Strip No-Intro tags like (USA) from ROM names")
-    parser.add_argument("--no-backup", action="store_true", help="Skip save backup")
-    parser.add_argument("--no-az", action="store_true", help="Disable A-Z sub-folders")
-    parser.add_argument("--folders-last", action="store_true",
+    parser.add_argument("--backup", dest="backup", action="store_true", default=None,
+                        help="Enable save backup")
+    parser.add_argument("--no-backup", dest="backup", action="store_false", default=None,
+                        help="Skip save backup")
+    parser.add_argument("--az", dest="az", action="store_true", default=None,
+                        help="Enable A-Z sub-folders")
+    parser.add_argument("--no-az", dest="az", action="store_false", default=None,
+                        help="Disable A-Z sub-folders")
+    parser.add_argument("--folders-last", dest="folders_last", action="store_true", default=None,
                         help="Sort folders after game files in each menu")
-    parser.add_argument("--sort-recent", action="store_true",
+    parser.add_argument(
+        "--no-folders-last", dest="folders_last", action="store_false", default=None,
+        help="Sort folders before game files in each menu",
+    )
+    parser.add_argument("--sort-recent", dest="sort_recent", action="store_true", default=None,
                         help="Sort hack/recent folders by date added instead of name")
-    parser.add_argument("--favorites", action="store_true",
+    parser.add_argument("--no-sort-recent", dest="sort_recent", action="store_false", default=None,
+                        help="Sort hack/recent folders by name")
+    parser.add_argument("--favorites", dest="favorites", action="store_true", default=None,
                         help="Prefix games listed in favorites.txt with '!'")
-    parser.add_argument("--verify", action="store_true",
+    parser.add_argument("--no-favorites", dest="favorites", action="store_false", default=None,
+                        help="Disable favorites prefixing")
+    parser.add_argument("--verify", dest="verify", action="store_true", default=None,
                         help="Verify every file written to the SD card (slower, safer)")
-    parser.add_argument("--archive-orphans", action="store_true",
-                        help="Move orphaned SD saves into the PC backup instead of warning")
-    parser.add_argument("--restore", action="store_true", help="Restore saves from PC to SD")
-    parser.add_argument("--eject", action="store_true", help="Eject SD card after sync")
+    parser.add_argument("--no-verify", dest="verify", action="store_false", default=None,
+                        help="Skip read-back verification of written files")
+    parser.add_argument(
+        "--archive-orphans", dest="archive_orphans", action="store_true", default=None,
+        help="Move orphaned SD saves into the PC backup instead of warning",
+    )
+    parser.add_argument(
+        "--no-archive-orphans", dest="archive_orphans", action="store_false", default=None,
+        help="Warn about orphaned SD saves without archiving them",
+    )
+    parser.add_argument("--restore", dest="restore", action="store_true", default=None,
+                        help="Restore saves from PC to SD")
+    parser.add_argument("--no-restore", dest="restore", action="store_false", default=None,
+                        help="Don't restore saves from PC to SD")
+    parser.add_argument("--eject", dest="eject", action="store_true", default=None,
+                        help="Eject SD card after sync")
+    parser.add_argument("--no-eject", dest="eject", action="store_false", default=None,
+                        help="Don't eject SD card after sync")
     parser.add_argument("--dry-run", action="store_true", help="Preview only — no changes made")
     parser.add_argument("--yes", "-y", action="store_true", help="Auto-confirm prompts")
     return parser

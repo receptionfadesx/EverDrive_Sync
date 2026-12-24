@@ -120,7 +120,7 @@ def unique_profile_name(config, base):
     if base.lower() not in existing:
         return base
     for n in range(2, 1000):
-        candidate = "{} ({})".format(base, n)
+        candidate = f"{base} ({n})"
         if candidate.lower() not in existing:
             return candidate
     return base
@@ -129,7 +129,9 @@ def unique_profile_name(config, base):
 def rename_profile(config, old, new):
     """Rename a profile in place, preserving order. Returns True if renamed."""
     profiles = config.get("Profiles", {})
-    if old not in profiles or not new or (new != old and new in profiles):
+    if old not in profiles or not new or any(
+        n != old and n.lower() == new.lower() for n in profiles
+    ):
         return False
     config["Profiles"] = {
         (new if name == old else name): profile

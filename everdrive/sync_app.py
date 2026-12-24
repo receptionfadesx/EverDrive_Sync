@@ -1,6 +1,6 @@
 """Main GUI window and sync engine."""
 # pylint: disable=missing-function-docstring,too-many-positional-arguments
-# pylint: disable=too-many-public-methods,too-many-instance-attributes
+# pylint: disable=too-many-public-methods,too-many-instance-attributes,too-many-lines
 import os
 import sys
 import re
@@ -12,7 +12,6 @@ import platform
 import threading
 import tempfile
 import subprocess
-import itertools
 import tkinter as tk
 from pathlib import Path
 from datetime import datetime
@@ -25,10 +24,7 @@ except ImportError:
     print("Error: customtkinter is not installed. Please run `pip install customtkinter`")
     sys.exit(1)
 
-ctk.set_appearance_mode("System")
-ctk.set_default_color_theme("blue")
-
-from .constants import CONFIG_FILE, SAVE_EXTS
+from .constants import ALL_ROM_EXTS, BACKUP_SNAPSHOT_RE, CONFIG_FILE, SAVE_EXTS
 from .profiles import (
     DEFAULT_PROFILE_NAME, blank_profile, load_config_file, save_config_file,
     profile_names, unique_profile_name,
@@ -45,6 +41,9 @@ from .rom_utils import (
 )
 from .virtual_tree import VirtualNode, add_to_virtual_tree
 from .dat_check import load_dat_index, verify_files_against_dat
+
+ctk.set_appearance_mode("System")
+ctk.set_default_color_theme("blue")
 
 # Folders on the SD card that must never be deleted or counted as reclaimable
 SYSTEM_FOLDERS = {
@@ -106,6 +105,8 @@ class SyncApp(ctk.CTk):
     profile_buttons = ()
     _options_cache = None
     had_error = False
+    _sync_running = False
+    _close_after_sync = False
 
     # (config key, BooleanVar attribute, default) for every persisted option
     OPTION_VARS = [
@@ -153,6 +154,15 @@ class SyncApp(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def on_close(self):
+        if getattr(self, "_sync_running", False):
+            if not messagebox.askokcancel(
+                "Sync in progress",
+                "A sync is currently running. Cancel after the current file and close?",
+            ):
+                return
+            self._close_after_sync = True
+            self.cancel_sync()
+            return
         try:
             self.save_config()
         except Exception:  # pylint: disable=broad-exception-caught
@@ -160,7 +170,7 @@ class SyncApp(ctk.CTk):
         self.destroy()
 
     def get_asset_path(self, relative_path):
-        # getattr is used to satisfy static analysis as _MEIPASS is injected at runtime by PyInstaller
+        # getattr satisfies static analysis as _MEIPASS is injected at runtime by PyInstaller
         base_path = getattr(sys, '_MEIPASS', os.path.abspath("."))
         return os.path.join(base_path, relative_path)
 
@@ -276,7 +286,7 @@ class SyncApp(ctk.CTk):
         if not name:
             return None
         existing = profile_names(self._profile_store())
-        if name != initial and name.lower() in {n.lower() for n in existing}:
+        if name.lower() != initial.lower() and name.lower() in {n.lower() for n in existing}:
             messagebox.showerror("Profile exists", f"A profile named '{name}' already exists.")
             return None
         return name
@@ -369,7 +379,9 @@ class SyncApp(ctk.CTk):
             btn.pack(side="left", padx=2, pady=8)
             self.profile_buttons.append(btn)
 
-    def _add_path_row(self, parent, row, label, key, file_picker=False):
+    def _add_path_row(  # pylint: disable=too-many-arguments
+        self, parent, row, label, key, file_picker=False
+    ):
         """Add one Source/Dest browse row; return the CTkEntry widget."""
         ctk.CTkLabel(parent, text=label).grid(row=row, column=0, padx=5, pady=5, sticky="w")
         entry = ctk.CTkEntry(parent, width=350)
@@ -660,18 +672,22 @@ class SyncApp(ctk.CTk):
             if getattr(self, attr, None) is not None
         }
         params["options_snapshot"] = options_snapshot
+        self._sync_running = True
+        self._close_after_sync = False
         threading.Thread(target=lambda: self.run_sync(**params), daemon=True).start()
 
     # ------------------------------------------------------------------ #
     # Virtual tree copy                                                     #
     # ------------------------------------------------------------------ #
 
-    def copy_virtual_tree(self, node, current_dest, sd_catalog, folders_last, recent_sort):
+    def copy_virtual_tree(  # pylint: disable=too-many-arguments,too-many-locals
+        self, node, current_dest, sd_catalog, folders_last, recent_sort
+    ):
         if not node.children:
             return
 
         # folder_sort_desc=True means folders should sort FIRST (lower key value)
-        # We use != so that when is_folder matches folder_sort_desc, the key is False (lower = earlier)
+        # Use != so matching folder_sort_desc yields False (sorted earlier)
         folder_sort_desc = not folders_last
 
         if recent_sort and re.search(r'(?i)\[?(ROM Hacks|New Additions|Recent)\]?', node.name):
@@ -715,7 +731,9 @@ class SyncApp(ctk.CTk):
             target_path = os.path.join(current_dest, target_name)
 
             if child.is_folder:
-                self._copy_folder_node(child, current_dest, target_path, sd_catalog, folders_last, recent_sort)
+                self._copy_folder_node(
+                    child, current_dest, target_path, sd_catalog, folders_last, recent_sort
+                )
             else:
                 self._copy_file_node(child, current_dest, target_path, sd_catalog)
 
@@ -729,7 +747,9 @@ class SyncApp(ctk.CTk):
         if not is_safe:
             raise ValueError(f"Path traversal detected: {target_path}")
 
-    def _copy_folder_node(self, child, current_dest, target_path, sd_catalog, folders_last, recent_sort):
+    def _copy_folder_node(  # pylint: disable=too-many-arguments
+        self, child, current_dest, target_path, sd_catalog, folders_last, recent_sort
+    ):
         self._assert_no_traversal(current_dest, target_path)
         if not os.path.exists(target_path):
             if getattr(self, "dry_run", False):
@@ -793,7 +813,9 @@ class SyncApp(ctk.CTk):
     # Save backup / restore                                                 #
     # ------------------------------------------------------------------ #
 
-    def backup_saves(self, source: str, hacks: str, dest: str, os_folder: str) -> None:
+    def backup_saves(  # pylint: disable=too-many-locals
+        self, source: str, hacks: str, dest: str, os_folder: str
+    ) -> Optional[str]:
         self.log_msg("Backing up save files to PC...")
         # Choose best backup location: prefer source, fallback to hacks, skip if neither valid
         if source and os.path.isdir(source):
@@ -802,7 +824,7 @@ class SyncApp(ctk.CTk):
             backup_root = os.path.join(hacks, "Saves_Backup")
         else:
             self.log_msg("Warning: Cannot back up saves — no valid source folder found.")
-            return
+            return None
         dry_run = getattr(self, "dry_run", False)
         # Timestamped snapshot so one bad sync can't clobber the only backup
         backup_dir = os.path.join(backup_root, datetime.now().strftime("%Y-%m-%d_%H%M%S"))
@@ -833,24 +855,37 @@ class SyncApp(ctk.CTk):
                     saves_found.append(src_file)
         if dry_run:
             self.log_msg(f"[DRY RUN] Would back up {len(saves_found)} files to {backup_dir}.")
-        else:
-            self.log_msg(f"Backed up {len(saves_found)} files to {os.path.basename(backup_dir)}.")
-            prune_backups(backup_root, keep=5, log=self.log_msg)
+            return None
+        self.log_msg(f"Backed up {len(saves_found)} files to {os.path.basename(backup_dir)}.")
+        prune_backups(backup_root, keep=5, log=self.log_msg)
+        return backup_dir if saves_found else None
 
-    def restore_saves(self, source: str, dest: str, os_folder: str) -> None:
+    def restore_saves(  # pylint: disable=too-many-locals
+        self, source: str, dest: str, os_folder: str, exclude_snapshot: Optional[str] = None
+    ) -> None:
         backup_root = os.path.join(source, "Saves_Backup")
         if not os.path.isdir(backup_root):
             return
-        # Restore from the newest timestamped snapshot; fall back to the
-        # legacy flat layout if no snapshots exist.
+        # Restore from the newest timestamped snapshot (excluding one created
+        # earlier in this same sync); fall back to the legacy flat layout if
+        # no prior snapshots exist.
         snapshots = list_backup_snapshots(backup_root)
+        if exclude_snapshot:
+            excluded_name = os.path.basename(exclude_snapshot)
+            snapshots = [s for s in snapshots if s != excluded_name]
+        using_flat_fallback = not snapshots
         backup_dir = os.path.join(backup_root, snapshots[-1]) if snapshots else backup_root
         dry_run = getattr(self, "dry_run", False)
         self.log_msg(f"Restoring saves from PC ({os.path.basename(backup_dir)}) to SD...")
         save_base = "SAVES" if os_folder.upper() == "GBOS" else "SAVE"
         rtc_base = "SAVES" if os_folder.upper() == "GBOS" else "RTC"
         restored_files: List[str] = []
-        for root, _, filenames in os.walk(backup_dir):
+        for root, dirs, filenames in os.walk(backup_dir):
+            if using_flat_fallback:
+                dirs[:] = [
+                    d for d in dirs
+                    if d.lower() != "orphaned" and not BACKUP_SNAPSHOT_RE.match(d)
+                ]
             check_cancel(self)
             for f in filenames:
                 if os.path.splitext(f.lower())[1] in SAVE_EXTS:
@@ -871,7 +906,9 @@ class SyncApp(ctk.CTk):
             self.log_msg(f"Restored {len(restored_files)} files.")
 
     @staticmethod
-    def _restore_target_path(f, rel_path, dest, os_folder, save_base, rtc_base):
+    def _restore_target_path(  # pylint: disable=too-many-arguments
+        f, rel_path, dest, os_folder, save_base, rtc_base
+    ):
         path_parts = Path(rel_path).parts
         if len(path_parts) == 1:
             if os_folder.lower() == "edgba":
@@ -938,7 +975,11 @@ class SyncApp(ctk.CTk):
 
         Keeps save filenames in lockstep with the prefixed ROM filename so the
         EverDrive OS still pairs them."""
-        if favs and not name.startswith("! ") and get_fuzzy_title(os.path.splitext(name)[0]) in favs:
+        if (
+            favs
+            and not name.startswith("! ")
+            and get_fuzzy_title(os.path.splitext(name)[0]) in favs
+        ):
             return "! " + name
         return name
 
@@ -952,7 +993,7 @@ class SyncApp(ctk.CTk):
 
     @staticmethod
     def _do_rename(src: str, dst: str) -> None:
-        """Rename src to dst, using a two-step rename for case-only changes on FAT32/Windows/macOS."""
+        """Rename src to dst using a two-step rename for case-only changes on FAT32/Windows."""
         if os.path.basename(src).lower() == os.path.basename(dst).lower() and os.path.exists(dst):
             tmp = f"{src}.__case_tmp_{os.getpid()}"
             os.rename(src, tmp)
@@ -960,7 +1001,7 @@ class SyncApp(ctk.CTk):
         else:
             os.rename(src, dst)
 
-    def rename_sd_saves(
+    def rename_sd_saves(  # pylint: disable=too-many-arguments
         self, dest: str, os_folder: str, save_base: str, rtc_base: str,
         rom_name_map: dict, favs=None
     ) -> None:
@@ -972,7 +1013,7 @@ class SyncApp(ctk.CTk):
                 self, dest, os_folder, save_base, rtc_base, rom_name_map, favs
             )
 
-    def _rename_gba_pro_saves(
+    def _rename_gba_pro_saves(  # pylint: disable=too-many-locals,too-many-branches,too-many-nested-blocks
         self, dest: str, os_folder: str, rom_name_map: dict, favs=None
     ) -> None:
         gamedata_path = os.path.join(dest, os_folder, "gamedata")
@@ -984,14 +1025,7 @@ class SyncApp(ctk.CTk):
             if not (os.path.isdir(item_path) and item.lower().endswith(".gba")):
                 continue
             stem = os.path.splitext(item)[0]
-            matched = SyncApp._fuzzy_match_rom(stem, rom_name_map)
-            if not matched:
-                clean_stem = str(re.sub(
-                    r'(?i)^(GBC|GB|GBA|EDGB|GBCSYS|GBOS|SAVE|RTC|SAVES)_+', '', stem
-                ))
-                if not clean_stem:
-                    continue
-                matched = SyncApp._fuzzy_match_rom(clean_stem, rom_name_map)
+            matched = SyncApp._match_save_stem(stem, rom_name_map)
             if not matched:
                 continue
             new_folder_name = SyncApp._fav_prefixed(matched + ".gba", favs)
@@ -1013,14 +1047,15 @@ class SyncApp(ctk.CTk):
                 if SyncApp._can_rename_to(item_path, new_folder_path):
                     if getattr(self, "dry_run", False):
                         self.log_msg(
-                            f" -> [DRY RUN] Would rename GBA PRO folder: {item} -> {new_folder_name}"
+                            f" -> [DRY RUN] Would rename GBA PRO folder:"
+                            f" {item} -> {new_folder_name}"
                         )
                     else:
                         self.log_msg(f" -> Renaming GBA PRO folder: {item} -> {new_folder_name}")
                         SyncApp._do_rename(item_path, new_folder_path)
                     _stat_bump(self, "renamed")
 
-    def _rename_standard_saves(
+    def _rename_standard_saves(  # pylint: disable=too-many-arguments,too-many-locals
         self, dest: str, os_folder: str, save_base: str, rtc_base: str,
         rom_name_map: dict, favs=None
     ) -> None:
@@ -1035,18 +1070,10 @@ class SyncApp(ctk.CTk):
                 if not os.path.isfile(full):
                     continue
                 stem, ext = os.path.splitext(f)
-                matched = SyncApp._fuzzy_match_rom(stem, rom_name_map)
-                clean_stem = stem
+                matched = SyncApp._match_save_stem(stem, rom_name_map)
                 if not matched:
-                    clean_stem = str(re.sub(
-                        r'(?i)^(GBC|GB|GBA|EDGB|GBCSYS|GBOS|SAVE|RTC|SAVES)_+', '', stem
-                    ))
-                    if not clean_stem:
-                        continue
-                    matched = SyncApp._fuzzy_match_rom(clean_stem, rom_name_map)
-                new_name = SyncApp._fav_prefixed(
-                    (matched if matched else get_clean_rom_name(clean_stem)) + ext, favs
-                )
+                    continue
+                new_name = SyncApp._fav_prefixed(matched + ext, favs)
                 if f != new_name:
                     new_full = os.path.join(sp, new_name)
                     if SyncApp._can_rename_to(full, new_full):
@@ -1063,20 +1090,40 @@ class SyncApp(ctk.CTk):
                         )
 
     @staticmethod
+    def _match_save_stem(stem: str, rom_name_map: dict) -> Optional[str]:
+        """Match a save-file stem against rom_name_map, stripping known OS prefixes if needed."""
+        matched = SyncApp._fuzzy_match_rom(stem, rom_name_map)
+        if matched is not None:
+            return matched
+        clean_stem = str(re.sub(
+            r'(?i)^(GBC|GB|GBA|EDGB|GBCSYS|GBOS|SAVE|RTC|SAVES)_+', '', stem
+        ))
+        if not clean_stem or clean_stem == stem:
+            return None
+        return SyncApp._fuzzy_match_rom(clean_stem, rom_name_map)
+
+    @staticmethod
     def _fuzzy_match_rom(clean_stem: str, rom_name_map: dict) -> Optional[str]:
         """Fuzzy-match a save-file stem against the ROM name map."""
         matched = rom_name_map.get(get_fuzzy_title(clean_stem))
         if matched is not None:
             return matched
-        # Smart fallback: strip leading chars iteratively.
-        # Note: using itertools.islice to avoid Pyre2 slice type issue on Python 3.14
-        chars = list(clean_stem)
-        for j in range(1, min(21, len(chars) - 2)):
-            sub_str: str = "".join(itertools.islice(iter(chars), j, None))
-            matched_candidate = rom_name_map.get(get_fuzzy_title(sub_str))
-            if matched_candidate is not None:
-                return matched_candidate
+        # Only strip leading numeric prefixes (e.g. "001 - Game") rather than
+        # arbitrary characters, so "Mario Golf" never hijacks "Golf".
+        num_stripped = re.sub(r'^\d+[\s._-]+', '', clean_stem)
+        if num_stripped and num_stripped != clean_stem:
+            return rom_name_map.get(get_fuzzy_title(num_stripped))
         return None
+
+    @staticmethod
+    def _is_excluded_source_path(p: Path) -> bool:
+        """True for macOS junk, backup snapshots, or EverDrive OS folders inside source/hacks."""
+        _os_excl = {"saves_backup", "gbcsys", "gbos", "edgb", "ed64", "gbasys", "edgba"}
+        return (
+            p.name.startswith("._")
+            or p.name == ".DS_Store"
+            or any(part.lower() in _os_excl for part in p.parts)
+        )
 
     def _mirror_copy(self, src: str, dest: str) -> None:
         """Recursively mirror-copy src to dest, skipping files that match by size+mtime."""
@@ -1085,17 +1132,25 @@ class SyncApp(ctk.CTk):
             os.makedirs(dest, exist_ok=True)
         for item in os.listdir(src):
             check_cancel(self)
-            if item.lower() == "saves_backup" or item == ".DS_Store" or item.startswith("._"):
+            if (
+                item.lower() == "saves_backup"
+                or item.lower() in SYSTEM_FOLDERS
+                or item == ".DS_Store"
+                or item.startswith("._")
+            ):
                 continue
             s = os.path.join(src, item)
-            d = os.path.join(dest, item)
+            d = os.path.join(dest, sanitize_fat32(item))
             if os.path.isdir(s):
                 self._mirror_copy(s, d)
             else:
                 if os.path.exists(d):
                     s_stat = os.stat(s)
                     d_stat = os.stat(d)
-                    if s_stat.st_size == d_stat.st_size and mtimes_match(s_stat.st_mtime, d_stat.st_mtime):
+                    if (
+                        s_stat.st_size == d_stat.st_size
+                        and mtimes_match(s_stat.st_mtime, d_stat.st_mtime)
+                    ):
                         self.step_progress()
                         continue
                 if dry_run:
@@ -1125,7 +1180,7 @@ class SyncApp(ctk.CTk):
     # Input validation & OS detection                                       #
     # ------------------------------------------------------------------ #
 
-    def _validate_inputs(self, source, hacks, dest) -> bool:
+    def _validate_inputs(self, source, hacks, dest) -> bool:  # pylint: disable=too-many-return-statements
         """Validate paths and warn about dangerous destinations. Returns True if valid."""
         if not source and not hacks:
             self.show_error("Error", "Source path required.")
@@ -1155,7 +1210,9 @@ class SyncApp(ctk.CTk):
         if not self._confirm_dest_safe(dest, real_dest):
             return False
         system_os_names = {"edgb", "gbos", "gbcsys", "ed64", "gbasys", "edgba"}
-        existing_items = {item.lower() for item in os.listdir(dest)} if os.path.isdir(dest) else set()
+        existing_items = (
+            {item.lower() for item in os.listdir(dest)} if os.path.isdir(dest) else set()
+        )
         has_os = bool(existing_items & system_os_names)
         if not has_os:
             self.show_error("Error", "Missing OS folder on SD.")
@@ -1183,36 +1240,57 @@ class SyncApp(ctk.CTk):
             )
         return True
 
-    def _check_free_space(self, source, hacks, dest) -> bool:
+    def _check_free_space(  # pylint: disable=too-many-locals,too-many-branches,too-many-statements,too-many-nested-blocks
+        self, source, hacks, dest, rom_exts=None
+    ) -> bool:
         """Pre-flight: refuse to start when the card clearly can't hold the library."""
         try:
             free = shutil.disk_usage(dest).free
         except OSError:
             return True  # can't determine — proceed
+        if rom_exts is None:
+            rom_exts = ALL_ROM_EXTS
         required = 0
-        rom_exts_all = {".gb", ".gbc", ".gba", ".z64", ".n64", ".v64"}
-        use_1g1r = self._opt("chk_reorganize_var", True) and self._opt("chk_1g1r_var", False)
+        reorg = self._opt("chk_reorganize_var", True)
+        use_1g1r = reorg and self._opt("chk_1g1r_var", False)
+        extract_zips = self._opt("chk_zip_var", False)
         for base in (source, hacks):
             if not (base and os.path.isdir(base)):
                 continue
-            roms_in_base = []
+            roms_by_ext: Dict[str, List[Path]] = {}
             for p in Path(base).rglob("*"):
                 try:
                     if not p.is_file():
                         continue
-                    if any(pt.lower() == "saves_backup" for pt in p.parts):
+                    if SyncApp._is_excluded_source_path(p):
                         continue
-                    if p.name == ".DS_Store" or p.name.startswith("._"):
+                    ext = p.suffix.lower()
+                    if ext in (ALL_ROM_EXTS - rom_exts):
                         continue
-                    if use_1g1r and p.suffix.lower() in rom_exts_all:
-                        roms_in_base.append(p)
+                    if ext == ".zip" and not extract_zips:
+                        continue
+                    p_stat = p.stat()
+                    if not reorg and base == source:
+                        rel_parts = [sanitize_fat32(pt) for pt in p.relative_to(base).parts]
+                        dst_path = os.path.join(dest, *rel_parts)
+                        if os.path.exists(dst_path):
+                            d_stat = os.stat(dst_path)
+                            if (
+                                d_stat.st_size == p_stat.st_size
+                                and mtimes_match(d_stat.st_mtime, p_stat.st_mtime)
+                            ):
+                                continue
+                            required += max(0, p_stat.st_size - d_stat.st_size)
+                            continue
+                    if use_1g1r and ext in rom_exts:
+                        roms_by_ext.setdefault(ext, []).append(p)
                     else:
-                        required += p.stat().st_size
+                        required += p_stat.st_size
                 except OSError:
                     continue
-            if roms_in_base:
+            for roms_in_ext in roms_by_ext.values():
                 kept = get_best_region_games(
-                    roms_in_base,
+                    roms_in_ext,
                     self._opt("chk_usa_var", True), self._opt("chk_world_var", True),
                     self._opt("chk_eur_var", True), self._opt("chk_jpn_var", True)
                 )
@@ -1222,7 +1300,7 @@ class SyncApp(ctk.CTk):
                     except OSError:
                         continue
         reclaimable = 0
-        if self._opt("chk_reorganize_var", True):
+        if reorg:
             # Reorganise moves or deletes every non-system entry on the card,
             # so that space becomes available again during the sync.
             for item in os.listdir(dest):
@@ -1285,7 +1363,7 @@ class SyncApp(ctk.CTk):
     # Sync pipeline helpers                                                 #
     # ------------------------------------------------------------------ #
 
-    def _prepare_sd_catalog(
+    def _prepare_sd_catalog(  # pylint: disable=too-many-nested-blocks
         self, dest, rom_exts
     ) -> Tuple[Dict[int, List[Tuple[int, str]]], Optional[str]]:
         """Catalog existing ROMs; if reorganizing, move them to a temp dir first.
@@ -1327,7 +1405,9 @@ class SyncApp(ctk.CTk):
 
         return sd_catalog, temp_sd_dir
 
-    def _extract_zips(self, source, rom_exts) -> Optional[str]:
+    def _extract_zips(  # pylint: disable=too-many-locals,too-many-branches
+        self, source, rom_exts
+    ) -> Optional[str]:
         """Extract ROM zips to a temp directory. Returns the temp dir path or None."""
         if not (self._opt("chk_zip_var", False) and source and os.path.isdir(source)):
             return None
@@ -1337,22 +1417,47 @@ class SyncApp(ctk.CTk):
         temp_dir = tempfile.mkdtemp(prefix="EverDrive_")
         temp_dir_real = os.path.realpath(temp_dir)
         self.log_msg(f"Extracting {len(zip_files)} zip files to temp directory...")
-        for zf in zip_files:
+        for idx, zf in enumerate(zip_files):
             check_cancel(self)
             try:
+                zf_mtime = zf.stat().st_mtime
                 with zipfile.ZipFile(zf, 'r') as zip_ref:
-                    for member in zip_ref.namelist():
+                    for info in zip_ref.infolist():
+                        member = info.filename
                         member_ext = os.path.splitext(member.lower())[1]
                         if member_ext in rom_exts:
-                            target_path = os.path.realpath(os.path.join(temp_dir, member))
+                            out_dir = temp_dir
+                            out_real = temp_dir_real
+                            target_path = os.path.realpath(os.path.join(out_dir, member))
                             try:
-                                is_safe = os.path.commonpath([temp_dir_real, target_path]) == temp_dir_real
+                                is_safe = os.path.commonpath([out_real, target_path]) == out_real
                             except ValueError:
                                 is_safe = False
+                            if is_safe and os.path.exists(target_path):
+                                out_dir = os.path.join(temp_dir, f"zip_{idx}")
+                                out_real = os.path.realpath(out_dir)
+                                target_path = os.path.realpath(os.path.join(out_dir, member))
+                                try:
+                                    is_safe = (
+                                        os.path.commonpath([out_real, target_path]) == out_real
+                                    )
+                                except ValueError:
+                                    is_safe = False
                             if is_safe:
-                                zip_ref.extract(member, temp_dir)
+                                os.makedirs(out_dir, exist_ok=True)
+                                extracted = zip_ref.extract(info, out_dir)
+                                try:
+                                    mtime = datetime(*info.date_time).timestamp()
+                                except (ValueError, OverflowError, OSError):
+                                    mtime = zf_mtime
+                                try:
+                                    os.utime(extracted, (mtime, mtime))
+                                except OSError:
+                                    pass
                             else:
-                                self.log_msg(f"Warning: Skipped unsafe path in zip '{zf.name}': {member}")
+                                self.log_msg(
+                                    f"Warning: Skipped unsafe path in zip '{zf.name}': {member}"
+                                )
             except (zipfile.BadZipFile, OSError) as e:
                 self.log_msg(f"Failed to extract {zf.name}: {e}")
         return temp_dir
@@ -1376,8 +1481,8 @@ class SyncApp(ctk.CTk):
             self.log_msg(f"Failed to load favorites: {e}")
         return favs
 
-    def _scan_source_files(
-        self, source, temp_unzip_dir, rom_exts, save_exts, os_folder_upper
+    def _scan_source_files(  # pylint: disable=too-many-arguments
+        self, source, temp_unzip_dir, _rom_exts, save_exts, os_folder_upper
     ) -> Tuple[dict, list, list]:
         """Scan source for files. Returns (system_groups, sav_files, other_files)."""
         _os_excl = {"saves_backup", "gbcsys", "gbos", "edgb", "ed64", "gbasys", "edgba"}
@@ -1411,7 +1516,7 @@ class SyncApp(ctk.CTk):
 
         sav_files = [f for f in all_files if f.suffix.lower() in save_exts]
         other_files = [
-            f for f in all_files if f.suffix.lower() not in (rom_exts | save_exts | {".zip"})
+            f for f in all_files if f.suffix.lower() not in (ALL_ROM_EXTS | save_exts | {".zip"})
         ]
         return system_groups, sav_files, other_files
 
@@ -1472,7 +1577,8 @@ class SyncApp(ctk.CTk):
         if hacks and os.path.isdir(hacks):
             all_saves.extend(
                 p for p in Path(hacks).rglob("*")
-                if p.is_file() and p.suffix.lower() in save_exts
+                if p.is_file() and not SyncApp._is_excluded_source_path(p)
+                and p.suffix.lower() in save_exts
             )
 
         for s in all_saves:
@@ -1480,13 +1586,13 @@ class SyncApp(ctk.CTk):
 
         return v_root, rom_name_map
 
-    def _add_hacks_to_tree(
+    def _add_hacks_to_tree(  # pylint: disable=too-many-arguments,too-many-locals
         self, v_root, hacks, rom_exts, save_exts, rom_name_map, favs
     ):
         self.log_msg("Analyzing ROM Hacks...")
         hack_roms = [
             p for p in Path(hacks).rglob("*")
-            if p.is_file() and not p.name.startswith("._") and p.name != ".DS_Store"
+            if p.is_file() and not SyncApp._is_excluded_source_path(p)
             and p.suffix.lower() in rom_exts
         ]
         if self._opt("chk_1g1r_var", False):
@@ -1510,14 +1616,14 @@ class SyncApp(ctk.CTk):
             rom_name_map[get_fuzzy_title(f.stem)] = clean_name
 
         for p in Path(hacks).rglob("*"):
-            if p.name.startswith("._") or p.name == ".DS_Store":
+            if SyncApp._is_excluded_source_path(p):
                 continue
-            if p.is_file() and p.suffix.lower() not in (rom_exts | save_exts | {".zip"}):
+            if p.is_file() and p.suffix.lower() not in (ALL_ROM_EXTS | save_exts | {".zip"}):
                 rel = os.path.relpath(str(p), hacks)
                 hack_parts = ["[ROM Hacks]"] + rel.replace("\\", "/").split("/")
                 add_to_virtual_tree(v_root, str(p.absolute()), hack_parts, False, favs)
 
-    def _place_save_in_tree(
+    def _place_save_in_tree(  # pylint: disable=too-many-arguments
         self, v_root, s, os_folder, save_base, rtc_base, rom_name_map, favs
     ):
         final_ext = s.suffix
@@ -1546,10 +1652,24 @@ class SyncApp(ctk.CTk):
                 v_root, str(s.absolute()), [os_folder, save_sub, final_save_name], False, None
             )
 
-    def _run_bypass_mode(
+    def _run_bypass_mode(  # pylint: disable=too-many-arguments,too-many-nested-blocks
         self, source, hacks, dest, os_folder, save_base, rtc_base, rom_exts, save_exts
     ):
         self.log_msg("Reorganize is OFF — syncing source directly...")
+        total = 0
+        if source and os.path.isdir(source):
+            total += sum(
+                1 for p in Path(source).rglob("*")
+                if p.is_file() and not SyncApp._is_excluded_source_path(p)
+            )
+        if hacks and os.path.isdir(hacks):
+            total += sum(
+                1 for p in Path(hacks).rglob("*")
+                if p.is_file() and not SyncApp._is_excluded_source_path(p)
+                and p.suffix.lower() in (rom_exts | save_exts)
+            )
+        self.prog_max = max(1, total)
+
         if source and os.path.isdir(source):
             self._mirror_copy(source, dest)
 
@@ -1583,7 +1703,7 @@ class SyncApp(ctk.CTk):
 
         bypass_hack_roms = [
             p for p in Path(hacks).rglob("*")
-            if p.is_file() and not p.name.startswith("._") and p.name != ".DS_Store"
+            if p.is_file() and not SyncApp._is_excluded_source_path(p)
             and p.suffix.lower() in rom_exts
         ]
         if self._opt("chk_1g1r_var", False):
@@ -1592,10 +1712,13 @@ class SyncApp(ctk.CTk):
                 self._opt("chk_usa_var", True), self._opt("chk_world_var", True),
                 self._opt("chk_eur_var", True), self._opt("chk_jpn_var", True)
             )
-        bypass_hack_groups = get_series_groups(bypass_hack_roms) if self._opt("chk_series_var", True) else {}
+        bypass_hack_groups = (
+            get_series_groups(bypass_hack_roms) if self._opt("chk_series_var", True) else {}
+        )
         bypass_rom_name_map: Dict[str, str] = {}
 
         for f in bypass_hack_roms:
+            check_cancel(self)
             group = bypass_hack_groups.get(str(f.absolute()), "")
             dest_parts = []
             if group:
@@ -1607,24 +1730,43 @@ class SyncApp(ctk.CTk):
             target_dir = hacks_dest
             for part in dest_parts:
                 target_dir = os.path.join(target_dir, part)
+            target_path = os.path.join(target_dir, clean_name + f.suffix)
+            bypass_rom_name_map[get_fuzzy_title(f.stem)] = clean_name
+            if os.path.exists(target_path):
+                try:
+                    s_stat = os.stat(str(f))
+                    d_stat = os.stat(target_path)
+                    if (
+                        s_stat.st_size == d_stat.st_size
+                        and mtimes_match(s_stat.st_mtime, d_stat.st_mtime)
+                    ):
+                        self.step_progress()
+                        continue
+                except OSError:
+                    pass
             if self.dry_run:
                 self.log_msg(f" -> [DRY RUN] Would copy hack: {clean_name + f.suffix}")
             else:
                 os.makedirs(target_dir, exist_ok=True)
-                _copy_verified(self, str(f), os.path.join(target_dir, clean_name + f.suffix))
+                _copy_verified(self, str(f), target_path)
             _stat_bump(self, "copied")
-            bypass_rom_name_map[get_fuzzy_title(f.stem)] = clean_name
+            try:
+                _stat_bump(self, "bytes", os.path.getsize(str(f)))
+            except OSError:
+                pass
             self.step_progress()
 
         for p in Path(hacks).rglob("*"):
-            if p.is_file() and p.suffix.lower() in save_exts:
-                matched_sav = bypass_rom_name_map.get(get_fuzzy_title(p.stem))
-                clean_sav = p.stem
-                if not matched_sav:
-                    clean_sav = str(re.sub(
-                        r'(?i)^(GBC|GB|GBA|EDGB|GBCSYS|GBOS|SAVE|RTC|SAVES)_+', '', p.stem
-                    ))
-                    matched_sav = bypass_rom_name_map.get(get_fuzzy_title(clean_sav))
+            check_cancel(self)
+            if (
+                p.is_file()
+                and not SyncApp._is_excluded_source_path(p)
+                and p.suffix.lower() in save_exts
+            ):
+                matched_sav = SyncApp._match_save_stem(p.stem, bypass_rom_name_map)
+                clean_sav = str(re.sub(
+                    r'(?i)^(GBC|GB|GBA|EDGB|GBCSYS|GBOS|SAVE|RTC|SAVES)_+', '', p.stem
+                ))
                 final_sav_name = (
                     matched_sav if matched_sav else get_clean_rom_name(clean_sav)
                 ) + p.suffix
@@ -1644,8 +1786,15 @@ class SyncApp(ctk.CTk):
                     os.makedirs(save_sub_dir, exist_ok=True)
                     _copy_verified(self, str(p), os.path.join(save_sub_dir, final_sav_name))
                 _stat_bump(self, "copied")
+                try:
+                    _stat_bump(self, "bytes", os.path.getsize(str(p)))
+                except OSError:
+                    pass
+                self.step_progress()
 
-    def _copy_gbcsys_payload(self, gbcsys, dest, os_folder):
+    def _copy_gbcsys_payload(  # pylint: disable=too-many-locals,too-many-branches
+        self, gbcsys, dest, os_folder
+    ):
         if not (gbcsys and os.path.isdir(gbcsys)):
             return
         self.log_msg("Copying GBCSYS/GBOS payload files...")
@@ -1655,16 +1804,28 @@ class SyncApp(ctk.CTk):
         os_names = {"edgb", "gbos", "gbcsys", "ed64", "gbasys", "edgba", os_folder.lower()}
         payload_root = gbcsys
         try:
-            for entry in os.listdir(gbcsys):
-                sub = os.path.join(gbcsys, entry)
-                if os.path.isdir(sub) and entry.lower() in os_names:
-                    payload_root = sub
-                    break
+            entries = os.listdir(gbcsys)
+            exact = next(
+                (e for e in entries
+                 if e.lower() == os_folder.lower() and os.path.isdir(os.path.join(gbcsys, e))),
+                None,
+            )
+            if exact is not None:
+                payload_root = os.path.join(gbcsys, exact)
+            else:
+                for entry in entries:
+                    sub = os.path.join(gbcsys, entry)
+                    if os.path.isdir(sub) and entry.lower() in os_names:
+                        payload_root = sub
+                        break
         except OSError:
             pass
         nested_os_dir = os.path.join(target_os_dir, os_folder)
-        if not self.dry_run and os.path.isdir(nested_os_dir):
-            shutil.rmtree(nested_os_dir, ignore_errors=True)
+        if os.path.isdir(nested_os_dir):
+            if self.dry_run:
+                self.log_msg(f" -> [DRY RUN] Would remove nested folder: {os_folder}/{os_folder}")
+            else:
+                shutil.rmtree(nested_os_dir, ignore_errors=True)
         for root, _, filenames in os.walk(payload_root):
             check_cancel(self)
             for f in filenames:
@@ -1677,7 +1838,10 @@ class SyncApp(ctk.CTk):
                     try:
                         s_stat = os.stat(src_file)
                         d_stat = os.stat(target_path)
-                        if s_stat.st_size == d_stat.st_size and mtimes_match(s_stat.st_mtime, d_stat.st_mtime):
+                        if (
+                        s_stat.st_size == d_stat.st_size
+                        and mtimes_match(s_stat.st_mtime, d_stat.st_mtime)
+                    ):
                             continue
                     except OSError:
                         pass
@@ -1687,12 +1851,18 @@ class SyncApp(ctk.CTk):
                     os.makedirs(os.path.dirname(target_path), exist_ok=True)
                     _copy_verified(self, src_file, target_path)
                 _stat_bump(self, "copied")
+                try:
+                    _stat_bump(self, "bytes", os.path.getsize(src_file))
+                except OSError:
+                    pass
 
     # ------------------------------------------------------------------ #
     # Main sync orchestrator                                                #
     # ------------------------------------------------------------------ #
 
-    def run_sync(self, source=None, hacks=None, gbcsys=None, dest=None, dat=None, options_snapshot=None):
+    def run_sync(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches,too-many-statements
+        self, source=None, hacks=None, gbcsys=None, dest=None, dat=None, options_snapshot=None
+    ):
         # Values are passed in by start_sync_thread (read on the main thread);
         # fall back to widget reads for direct callers.
         if options_snapshot is not None:
@@ -1718,8 +1888,11 @@ class SyncApp(ctk.CTk):
 
         self.dry_run = self._opt("chk_dryrun_var", False)
         self.verify_writes = self._opt("chk_verify_var", False)
+        self._sync_running = True
 
         if not self._validate_inputs(source, hacks, dest):
+            self._sync_running = False
+            self.after(0, lambda: self.toggle_ui(True))
             return
 
         os_folder, save_base, rtc_base = self._detect_os_folder(dest)
@@ -1734,12 +1907,15 @@ class SyncApp(ctk.CTk):
 
         save_exts = set(SAVE_EXTS)
 
-        if not self._check_free_space(source, hacks, dest):
+        if not self._check_free_space(source, hacks, dest, rom_exts):
+            self._sync_running = False
+            self.after(0, lambda: self.toggle_ui(True))
             return
 
         self.after(0, lambda: self.toggle_ui(False))
         temp_unzip_dir = None
         temp_sd_dir = None
+        created_backup_dir = None
         sync_ok = False
         self.stats = {
             "copied": 0, "moved": 0, "removed": 0,
@@ -1755,14 +1931,13 @@ class SyncApp(ctk.CTk):
             self.after(0, lambda: self.progress_bar.set(0))
 
             if self._opt("chk_backups_var", True) and os.path.isdir(dest):
-                self.backup_saves(source, hacks, dest, os_folder)
+                created_backup_dir = self.backup_saves(source, hacks, dest, os_folder)
 
             sd_catalog, temp_sd_dir = self._prepare_sd_catalog(dest, rom_exts)
 
             if self._opt("chk_reorganize_var", True):
                 self.clean_sd(dest, os_folder)
-
-            temp_unzip_dir = self._extract_zips(source, rom_exts)
+                temp_unzip_dir = self._extract_zips(source, rom_exts)
             favs = self._load_favorites(source)
 
             system_groups, sav_files, other_files = self._scan_source_files(
@@ -1811,7 +1986,9 @@ class SyncApp(ctk.CTk):
             if self._opt("chk_restore_var", False):
                 restore_base = source if (source and os.path.isdir(source)) else hacks
                 if restore_base and os.path.isdir(restore_base):
-                    self.restore_saves(restore_base, dest, os_folder)
+                    self.restore_saves(
+                        restore_base, dest, os_folder, exclude_snapshot=created_backup_dir
+                    )
 
             sync_ok = True
             if not self.dry_run:
@@ -1851,20 +2028,22 @@ class SyncApp(ctk.CTk):
             if sync_ok and not self.dry_run:
                 self._remove_sync_temp(dest, temp_sd_dir)
             elif temp_sd_dir and os.path.exists(temp_sd_dir):
-                if False:
-                    pass
-                else:
-                    # Cancelled or failed: keep the staged ROMs so nothing on
-                    # the SD is lost — the next sync re-catalogs and reuses them.
-                    self.log_msg(
-                        "Kept staged files in '.sync_temp' on the SD card —"
-                        " they will be reused when you run the sync again."
-                    )
+                # Cancelled or failed: keep the staged ROMs so nothing on
+                # the SD is lost — the next sync re-catalogs and reuses them.
+                self.log_msg(
+                    "Kept staged files in '.sync_temp' on the SD card —"
+                    " they will be reused when you run the sync again."
+                )
             if not self.dry_run and merged_name_map:
                 self._save_name_manifest(source, hacks, merged_name_map)
             self._write_sync_report(source, hacks)
-            self.after(0, lambda: self.toggle_ui(True))
-            self.after(0, lambda: self.progress_bar.set(0))
+            self._sync_running = False
+            if getattr(self, "_close_after_sync", False):
+                self._close_after_sync = False
+                self.after(0, self.on_close)
+            else:
+                self.after(0, lambda: self.toggle_ui(True))
+                self.after(0, lambda: self.progress_bar.set(0))
 
     def _remove_sync_temp(self, dest, temp_sd_dir=None):
         """Remove .sync_temp from the SD card before ejecting so it never breaks EverDrive boot."""
@@ -2030,7 +2209,7 @@ class SyncApp(ctk.CTk):
         except OSError as e:
             self.log_msg(f"Warning: could not archive orphaned save '{name}': {e}")
 
-    def _handle_orphaned_saves(  # pylint: disable=too-many-arguments
+    def _handle_orphaned_saves(  # pylint: disable=too-many-arguments,too-many-locals
         self, dest: str, os_folder: str, save_base: str, rtc_base: str,
         merged_map: Dict[str, str], backup_root: Optional[str] = None
     ) -> None:
@@ -2051,9 +2230,12 @@ class SyncApp(ctk.CTk):
             if not os.path.isdir(gamedata):
                 return
             for folder in os.listdir(gamedata):
+                full = os.path.join(gamedata, folder)
+                if not (os.path.isdir(full) and folder.lower().endswith(".gba")):
+                    continue
                 stem = os.path.splitext(folder)[0]
-                if SyncApp._fuzzy_match_rom(stem, merged_map) is None:
-                    _handle(os.path.join(gamedata, folder), f"save folder '{folder}'")
+                if SyncApp._match_save_stem(stem, merged_map) is None:
+                    _handle(full, f"save folder '{folder}'")
         else:
             save_dirs = list(dict.fromkeys([save_base, rtc_base]))
             for save_dir in save_dirs:
@@ -2064,7 +2246,7 @@ class SyncApp(ctk.CTk):
                     if not os.path.isfile(os.path.join(sp, f)):
                         continue
                     stem = os.path.splitext(f)[0]
-                    if SyncApp._fuzzy_match_rom(stem, merged_map) is None:
+                    if SyncApp._match_save_stem(stem, merged_map) is None:
                         _handle(os.path.join(sp, f), f"save '{f}'")
 
     def _verify_dat(self, dat_path: str, system_groups: dict) -> None:

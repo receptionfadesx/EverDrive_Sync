@@ -1,6 +1,6 @@
 #!/bin/bash
 cd "$(dirname "$0")"
-echo "Building Sync EverDrive GB X7 for macOS..."
+echo "Building Sync Tool for EverDrive (GB/GBA/64) for macOS..."
 
 # Check if virtual environment exists, if not try to create one
 if [ ! -d ".venv" ]; then
