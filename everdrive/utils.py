@@ -1,9 +1,32 @@
 """Low-level sync utilities: cancel, mtime comparison, catalog helpers, backup pruning."""
 # pylint: disable=missing-function-docstring
+import json
 import os
 import shutil
 
 from .constants import BACKUP_SNAPSHOT_RE, SAVE_EXTS  # noqa: F401  # pylint: disable=unused-import
+
+
+def write_json_atomic(path, data, sort_keys=False):
+    """Write JSON *data* to *path* atomically. Returns True on success, False otherwise."""
+    tmp_path = f"{path}.tmp.{os.getpid()}"
+    try:
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, sort_keys=sort_keys)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+        return True
+    except OSError:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        return False
 
 
 class SyncCancelled(Exception):

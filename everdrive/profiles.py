@@ -17,6 +17,8 @@ the user already had.
 import json
 import os
 
+from .utils import write_json_atomic
+
 DEFAULT_PROFILE_NAME = "Default"
 
 # Path/file entries that make up a profile (each also has an "Options" dict)
@@ -84,21 +86,7 @@ def load_config_file(path):
 
 def save_config_file(path, config):
     """Write *config* to *path* atomically. Returns True on success, False if unwritable."""
-    tmp_path = f"{path}.tmp.{os.getpid()}"
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(config, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, path)
-        return True
-    except OSError:
-        try:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
-        except OSError:
-            pass
-        return False
+    return write_json_atomic(path, config)
 
 
 def profile_names(config):

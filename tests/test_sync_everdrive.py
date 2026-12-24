@@ -1254,7 +1254,9 @@ def test_cli_flags_cover_every_gui_checkbox():
         "--dest", "/nonexistent/sd", "--dat", "/nonexistent/set.dat",
         "--no-reorg", "--no-type", "--no-series", "--no-az",
         "--1g1r", "--no-usa", "--no-world", "--no-europe", "--no-japan",
+        "--exclude-betas", "--exclude-unlicensed",
         "--extract-zips", "--no-tags", "--no-backup", "--restore",
+        "--restore-snapshot", "2026-01-01_000000",
         "--folders-last", "--sort-recent", "--favorites",
         "--verify", "--archive-orphans",
         "--eject", "--dry-run", "--yes",
@@ -1272,10 +1274,13 @@ def test_cli_flags_cover_every_gui_checkbox():
     assert app.chk_world_var.get() is False
     assert app.chk_eur_var.get() is False
     assert app.chk_jpn_var.get() is False
+    assert app.chk_exclude_betas_var.get() is True
+    assert app.chk_exclude_unl_var.get() is True
     assert app.chk_zip_var.get() is True
     assert app.chk_tags_var.get() is False
     assert app.chk_backups_var.get() is False
     assert app.chk_restore_var.get() is True
+    assert app.restore_snapshot_var.get() == "2026-01-01_000000"
     assert app.chk_folders_last_var.get() is True
     assert app.chk_recent_var.get() is True
     assert app.chk_fav_var.get() is True
@@ -2457,3 +2462,246 @@ def test_profile_case_only_rename():
     # Case-insensitive collision with another profile must still be rejected
     cfg["Profiles"]["n64"] = blank_profile()
     assert rename_profile(cfg, "GB", "N64") is False
+
+
+# ------------------------------------------------------------------ #
+# Path A feature tests                                                  #
+# ------------------------------------------------------------------ #
+
+def test_headless_cli_does_not_require_sync_app_or_tkinter():
+    """HeadlessApp subclasses SyncEngine and importing headless stays tkinter-free."""
+    import subprocess
+    import sys
+    from everdrive.engine import SyncEngine
+    from everdrive.headless import HeadlessApp
+    assert issubclass(HeadlessApp, SyncEngine)
+    assert not issubclass(HeadlessApp, SyncApp)
+    proc = subprocess.run(
+        [
+            sys.executable, "-c",
+            "import sys, everdrive.headless; "
+            "assert 'tkinter' not in sys.modules; "
+            "assert 'customtkinter' not in sys.modules; "
+            "print('HEADLESS_CLEAN')",
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    assert "HEADLESS_CLEAN" in proc.stdout
+
+
+def test_detect_sd_cards(tmp_path):
+    from everdrive.engine import detect_sd_cards
+    empty = tmp_path / "empty_vol"
+    snes = tmp_path / "snes_vol"
+    n64 = tmp_path / "n64_vol"
+    empty.mkdir()
+    (snes / "sd2snes").mkdir(parents=True)
+    (n64 / "ED64").mkdir(parents=True)
+
+    assert detect_sd_cards([str(empty)]) == []
+
+    single = detect_sd_cards([str(empty), str(snes)])
+    assert len(single) == 1
+    assert single[0][0] == str(snes)
+    assert single[0][1] == "sd2snes"
+
+    multi = detect_sd_cards([str(snes), str(n64)])
+    assert len(multi) == 2
+    assert {c[1] for c in multi} == {"sd2snes", "ED64"}
+
+
+def test_snes_nes_and_genesis_sync_reorganize(tmp_path):
+    from unittest.mock import patch
+
+    # SNES (sd2snes -> saves/)
+    snes_src = tmp_path / "snes_src"
+    snes_sd = tmp_path / "snes_sd"
+    snes_src.mkdir()
+    (snes_sd / "sd2snes").mkdir(parents=True)
+    (snes_src / "Chrono Trigger.sfc").write_text("sfc")
+    (snes_src / "Chrono Trigger.srm").write_text("srm")
+    (snes_src / "Other.smc").write_text("smc")
+
+    with patch('tkinter.messagebox.showinfo'), \
+         patch('tkinter.messagebox.showerror') as mock_error, \
+         patch('tkinter.messagebox.askokcancel', return_value=True):
+        MockSyncApp(source=str(snes_src), dest=str(snes_sd), backups=False).run_sync()
+        mock_error.assert_not_called()
+
+    assert (snes_sd / "SNES" / "Chrono Trigger.sfc").exists()
+    assert (snes_sd / "SNES" / "Other.smc").exists()
+    assert (snes_sd / "sd2snes" / "saves" / "Chrono Trigger.srm").exists()
+
+    # NES (EDN8 -> SAVE/)
+    nes_src = tmp_path / "nes_src"
+    nes_sd = tmp_path / "nes_sd"
+    nes_src.mkdir()
+    (nes_sd / "EDN8").mkdir(parents=True)
+    (nes_src / "Metroid.nes").write_text("nes")
+    (nes_src / "Metroid.sav").write_text("sav")
+
+    with patch('tkinter.messagebox.showinfo'), \
+         patch('tkinter.messagebox.showerror') as mock_error, \
+         patch('tkinter.messagebox.askokcancel', return_value=True):
+        MockSyncApp(source=str(nes_src), dest=str(nes_sd), backups=False).run_sync()
+        mock_error.assert_not_called()
+
+    assert (nes_sd / "NES" / "Metroid.nes").exists()
+    assert (nes_sd / "EDN8" / "SAVE" / "Metroid.sav").exists()
+
+    # Genesis / SMS / Game Gear (MEGA)
+    mega_src = tmp_path / "mega_src"
+    mega_sd = tmp_path / "mega_sd"
+    mega_src.mkdir()
+    (mega_sd / "MEGA").mkdir(parents=True)
+    (mega_src / "Sonic.md").write_text("md")
+    (mega_src / "Phantasy.sms").write_text("sms")
+    (mega_src / "Shinobi.gg").write_text("gg")
+
+    with patch('tkinter.messagebox.showinfo'), \
+         patch('tkinter.messagebox.showerror') as mock_error, \
+         patch('tkinter.messagebox.askokcancel', return_value=True):
+        MockSyncApp(source=str(mega_src), dest=str(mega_sd), backups=False).run_sync()
+        mock_error.assert_not_called()
+
+    assert (mega_sd / "Genesis" / "Sonic.md").exists()
+    assert (mega_sd / "Master System" / "Phantasy.sms").exists()
+    assert (mega_sd / "Game Gear" / "Shinobi.gg").exists()
+
+
+def test_1g1r_exclude_betas_and_unlicensed():
+    from sync_everdrive import build_arg_parser, HeadlessApp
+    files = [
+        Path("Only Beta (USA) (Beta).gb"),
+        Path("Only Unl (USA) (Unl).gb"),
+        Path("Retail Game (USA).gb"),
+    ]
+    assert len(get_best_region_games(files)) == 3
+    no_betas = get_best_region_games(files, exclude_betas=True)
+    assert Path("Only Beta (USA) (Beta).gb") not in no_betas
+    assert Path("Only Unl (USA) (Unl).gb") in no_betas
+
+    clean = get_best_region_games(files, exclude_betas=True, exclude_unlicensed=True)
+    assert clean == [Path("Retail Game (USA).gb")]
+
+    args = build_arg_parser().parse_args([
+        "--dest", "/sd", "--1g1r", "--no-exclude-betas", "--exclude-unlicensed",
+    ])
+    app = HeadlessApp(args)
+    assert app.chk_exclude_betas_var.get() is False
+    assert app.chk_exclude_unl_var.get() is True
+
+
+def test_restore_specific_snapshot_and_invalid_snapshot(tmp_path):
+    source = tmp_path / "source"
+    dest = tmp_path / "sd"
+    source.mkdir()
+    save_dir = dest / "EDGB" / "SAVE"
+    save_dir.mkdir(parents=True)
+
+    older = source / "Saves_Backup" / "2026-01-01_000000" / "SAVE"
+    newer = source / "Saves_Backup" / "2026-02-01_000000" / "SAVE"
+    older.mkdir(parents=True)
+    newer.mkdir(parents=True)
+    (older / "Game.sav").write_text("older save")
+    (newer / "Game.sav").write_text("newer save")
+
+    app = MockSyncApp(source=str(source), dest=str(dest))
+    app.restore_saves(str(source), str(dest), "EDGB", snapshot_name="2026-01-01_000000")
+    assert (save_dir / "Game.sav").read_text() == "older save"
+
+    # Invalid / traversal snapshot name must be ignored without touching SD
+    app.restore_saves(str(source), str(dest), "EDGB", snapshot_name="../2026-02-01_000000")
+    assert (save_dir / "Game.sav").read_text() == "older save"
+    assert any("not found" in line for line in app.logs)
+
+
+def test_cli_restore_snapshot_and_detect_sd(tmp_path, capsys):
+    from unittest.mock import patch
+    source = tmp_path / "source"
+    dest = tmp_path / "sd"
+    source.mkdir()
+    (dest / "EDGB").mkdir(parents=True)
+    (source / "Game.gbc").write_text("rom")
+    older = source / "Saves_Backup" / "2026-01-01_000000" / "SAVE"
+    newer = source / "Saves_Backup" / "2026-02-01_000000" / "SAVE"
+    older.mkdir(parents=True)
+    newer.mkdir(parents=True)
+    (older / "Game.sav").write_text("older")
+    (newer / "Game.sav").write_text("newer")
+
+    # --list-snapshots
+    rc = run_cli(["--source", str(source), "--list-snapshots"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "2026-02-01_000000" in out and "2026-01-01_000000" in out
+
+    # --restore-snapshot implies restore without explicit --restore
+    rc = run_cli([
+        "--source", str(source), "--dest", str(dest),
+        "--no-backup", "--restore-snapshot", "2026-01-01_000000", "--yes",
+    ])
+    assert rc == 0
+    assert (dest / "EDGB" / "SAVE" / "Game.sav").read_text() == "older"
+
+    # --detect-sd
+    with patch("everdrive.headless.detect_sd_cards", return_value=[(str(dest), "EDGB", "EverDrive-GB (EDGB)")]):
+        rc = run_cli(["--detect-sd"])
+    assert rc == 0
+    assert "EDGB" in capsys.readouterr().out
+
+
+def test_dat_crc_cache_hits_and_dry_run_no_write(tmp_path):
+    from unittest.mock import patch
+    from everdrive.dat_check import file_crc32 as real_crc32
+
+    source = tmp_path / "source"
+    dest = tmp_path / "sd"
+    source.mkdir()
+    (dest / "EDGB").mkdir(parents=True)
+    rom = source / "Good Game.gbc"
+    rom.write_bytes(b"good rom data")
+    crc = real_crc32(str(rom))
+    dat = tmp_path / "set.dat"
+    dat.write_text(
+        f'<?xml version="1.0"?><datafile><game name="Good Game">'
+        f'<rom name="Good Game.gbc" crc="{crc}"/></game></datafile>'
+    )
+
+    # Dry run must NOT write crc_cache.json
+    dry_app = MockSyncApp(source=str(source), dest=str(dest), dat=str(dat), dryrun=True)
+    with patch('tkinter.messagebox.showinfo'), \
+         patch('tkinter.messagebox.showerror') as mock_error, \
+         patch('tkinter.messagebox.askokcancel', return_value=True):
+        dry_app.run_sync()
+        mock_error.assert_not_called()
+    assert not (source / "Saves_Backup" / "crc_cache.json").exists()
+
+    # First real sync populates cache
+    app1 = MockSyncApp(source=str(source), dest=str(dest), dat=str(dat))
+    with patch('tkinter.messagebox.showinfo'), \
+         patch('tkinter.messagebox.showerror') as mock_error, \
+         patch('tkinter.messagebox.askokcancel', return_value=True):
+        app1.run_sync()
+        mock_error.assert_not_called()
+    assert (source / "Saves_Backup" / "crc_cache.json").exists()
+
+    # Second real sync hits cache without recomputing file_crc32
+    app2 = MockSyncApp(source=str(source), dest=str(dest), dat=str(dat))
+    with patch('everdrive.dat_check.file_crc32', side_effect=AssertionError("should use cache")), \
+         patch('tkinter.messagebox.showinfo'), \
+         patch('tkinter.messagebox.showerror') as mock_error, \
+         patch('tkinter.messagebox.askokcancel', return_value=True):
+        app2.run_sync()
+        mock_error.assert_not_called()
+    assert any("1 cached" in line for line in app2.logs)
+
+    # Modifying the file invalidates the cached entry
+    rom.write_bytes(b"modified rom data!")
+    app3 = MockSyncApp(source=str(source), dest=str(dest), dat=str(dat))
+    with patch('tkinter.messagebox.showinfo'), \
+         patch('tkinter.messagebox.showerror') as mock_error, \
+         patch('tkinter.messagebox.askokcancel', return_value=True):
+        app3.run_sync()
+        mock_error.assert_not_called()
+    assert any("no match for 'Good Game.gbc'" in line for line in app3.logs)

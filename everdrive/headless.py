@@ -1,14 +1,15 @@
-"""Headless (CLI) adapter — lets the sync engine run without a tkinter window."""
+"""Headless (CLI) adapter — lets the sync engine run without tkinter/customtkinter."""
 # pylint: disable=missing-function-docstring,too-many-positional-arguments
 # pylint: disable=too-many-instance-attributes
 import argparse
 import threading
 
 from .constants import CONFIG_FILE
+from .engine import SyncEngine, detect_sd_cards
 from .profiles import (
     DEFAULT_PROFILE_NAME, blank_profile, get_profile, load_config_file, profile_names,
 )
-from .sync_app import SyncApp
+from .utils import list_backup_snapshots
 
 
 class _StaticVar:
@@ -53,11 +54,12 @@ class _NullProgress:
         pass
 
 
-class HeadlessApp(SyncApp):
-    """CLI-friendly SyncApp that skips tkinter initialisation."""
-    # pylint: disable=super-init-not-called
+class HeadlessApp(SyncEngine):
+    """CLI-friendly SyncEngine subclass that requires no tkinter installation."""
 
-    def __init__(self, args: argparse.Namespace, config: dict = None):
+    def __init__(  # pylint: disable=too-many-locals,too-many-statements
+        self, args: argparse.Namespace, config: dict = None
+    ):
         self.cancel_event = threading.Event()
         self.session_log = []
         self.prog_max = 1
@@ -92,7 +94,7 @@ class HeadlessApp(SyncApp):
 
         source = args.source or cfg.get("Source") or ""
         hacks = args.hacks or cfg.get("Hacks") or ""
-        gbcsys = (getattr(args, "gbcsys", "") or cfg.get("GbcSysPayload") or "")
+        gbcsys = getattr(args, "gbcsys", "") or cfg.get("GbcSysPayload") or ""
         dest = args.dest or cfg.get("Dest") or ""
         dat = getattr(args, "dat", "") or cfg.get("DatFile") or ""
 
@@ -115,12 +117,24 @@ class HeadlessApp(SyncApp):
         self.chk_world_var = _StaticVar(resolve("world", "RegionWorld", True))
         self.chk_eur_var = _StaticVar(resolve("europe", "RegionEurope", True))
         self.chk_jpn_var = _StaticVar(resolve("japan", "RegionJapan", True))
+        self.chk_exclude_betas_var = _StaticVar(resolve("exclude_betas", "ExcludeBetas", False))
+        self.chk_exclude_unl_var = _StaticVar(
+            resolve("exclude_unlicensed", "ExcludeUnlicensed", False)
+        )
 
         # Misc options
+        restore_snap = (getattr(args, "restore_snapshot", None) or "").strip()
+        restore_flag = getattr(args, "restore", None)
+        if restore_snap and restore_flag is None:
+            restore_enabled = True
+        else:
+            restore_enabled = resolve("restore", "Restore", False)
+
         self.chk_zip_var = _StaticVar(resolve("extract_zips", "ExtractZips", False))
         self.chk_tags_var = _StaticVar(resolve("tags", "KeepTags", True))
         self.chk_backups_var = _StaticVar(resolve("backup", "Backups", True))
-        self.chk_restore_var = _StaticVar(resolve("restore", "Restore", False))
+        self.chk_restore_var = _StaticVar(restore_enabled)
+        self.restore_snapshot_var = _StaticVar(restore_snap or "Latest")
         self.chk_folders_last_var = _StaticVar(resolve("folders_last", "FoldersLast", False))
         self.chk_recent_var = _StaticVar(resolve("sort_recent", "SortRecent", False))
         self.chk_fav_var = _StaticVar(resolve("favorites", "Favorites", False))
@@ -132,43 +146,12 @@ class HeadlessApp(SyncApp):
         # than requiring the explicit flag.
         self.chk_dryrun_var = _StaticVar(getattr(args, "dry_run", False))
 
-        # No-op UI stand-ins
         self.progress_bar = _NullProgress()
 
-        # Config (unused headlessly but avoids AttributeError on save_config)
         self.config_data = {
             "Source": source, "Hacks": hacks, "GbcSysPayload": gbcsys,
             "Dest": dest, "DatFile": dat, "Options": dict(cfg_opts),
         }
-
-    # No-op overrides for every tkinter/UI call in the parent class ----------
-
-    def after(self, _ms, func=None, *_args):  # pylint: disable=keyword-arg-before-vararg
-        if func is not None:
-            func(*_args)
-
-    def update_idletasks(self):
-        pass
-
-    def log_msg(self, msg):
-        print(msg)
-        self.session_log.append(msg)
-
-    def set_progress(self, value, maximum=100):
-        pass
-
-    def step_progress(self):
-        pass
-
-    def toggle_ui(self, _enabled):
-        pass
-
-    def show_error(self, _title, msg):
-        print(f"ERROR: {msg}")
-        self.had_error = True
-
-    def show_info(self, _title, msg):
-        print(f"INFO: {msg}")
 
     def ask_okcancel(self, _title, msg):
         if self._auto_yes:
@@ -177,18 +160,15 @@ class HeadlessApp(SyncApp):
         answer = input(f"{msg} [y/N]: ").strip().lower()
         return answer in ("y", "yes")
 
-    def cancel_sync(self):
-        self.cancel_event.set()
 
-
-def build_arg_parser() -> argparse.ArgumentParser:
+def build_arg_parser() -> argparse.ArgumentParser:  # pylint: disable=too-many-statements
     parser = argparse.ArgumentParser(
         prog="everdrive-sync",
         description="Sync ROM library to an EverDrive SD card.",
     )
     parser.add_argument("--source", help="Source ROM library folder")
     parser.add_argument("--hacks", help="ROM Hacks folder")
-    parser.add_argument("--gbcsys", help="GBCSYS/GBOS payload folder")
+    parser.add_argument("--gbcsys", help="EverDrive OS payload folder")
     parser.add_argument("--dest",
                         help="SD card destination path (required unless a profile"
                              " supplies it, see --use-saved-config / --profile)")
@@ -202,14 +182,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              " explicit flags still override its values")
     parser.add_argument("--list-profiles", action="store_true",
                         help="List saved profiles and exit")
+    parser.add_argument("--detect-sd", action="store_true",
+                        help="Detect mounted EverDrive SD cards and exit")
+    parser.add_argument("--list-snapshots", action="store_true",
+                        help="List saved backup snapshots and exit")
     parser.add_argument("--reorg", dest="reorg", action="store_true", default=None,
                         help="Enable auto-reorganise")
     parser.add_argument("--no-reorg", dest="reorg", action="store_false", default=None,
                         help="Disable auto-reorganise")
     parser.add_argument("--type", dest="type_folders", action="store_true", default=None,
-                        help="Separate systems into GB/GBC/GBA/N64 folders")
+                        help="Separate systems into type folders (GB/GBA/N64/SNES/NES/MD)")
     parser.add_argument("--no-type", dest="type_folders", action="store_false", default=None,
-                        help="Don't separate systems into GB/GBC/GBA/N64 folders")
+                        help="Don't separate systems into type folders")
     parser.add_argument("--series", dest="series", action="store_true", default=None,
                         help="Enable automatic series folders")
     parser.add_argument("--no-series", dest="series", action="store_false", default=None,
@@ -234,6 +218,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="1G1R: include Japan region")
     parser.add_argument("--no-japan", dest="japan", action="store_false", default=None,
                         help="1G1R: exclude Japan region")
+    parser.add_argument(
+        "--exclude-betas", dest="exclude_betas", action="store_true", default=None,
+        help="1G1R: exclude Beta/Proto/Demo/Sample builds",
+    )
+    parser.add_argument(
+        "--no-exclude-betas", dest="exclude_betas", action="store_false", default=None,
+        help="1G1R: allow Beta/Proto/Demo/Sample builds",
+    )
+    parser.add_argument(
+        "--exclude-unlicensed", dest="exclude_unlicensed", action="store_true", default=None,
+        help="1G1R: exclude Unl/Pirate/Aftermarket builds",
+    )
+    parser.add_argument(
+        "--no-exclude-unlicensed", dest="exclude_unlicensed", action="store_false", default=None,
+        help="1G1R: allow Unl/Pirate/Aftermarket builds",
+    )
     parser.add_argument("--extract-zips", dest="extract_zips", action="store_true", default=None,
                         help="Extract zip archives")
     parser.add_argument(
@@ -282,6 +282,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Restore saves from PC to SD")
     parser.add_argument("--no-restore", dest="restore", action="store_false", default=None,
                         help="Don't restore saves from PC to SD")
+    parser.add_argument(
+        "--restore-snapshot", metavar="NAME", default=None,
+        help="Restore saves from a specific backup snapshot (implies --restore unless"
+             " --no-restore is set)",
+    )
     parser.add_argument("--eject", dest="eject", action="store_true", default=None,
                         help="Eject SD card after sync")
     parser.add_argument("--no-eject", dest="eject", action="store_false", default=None,
@@ -303,6 +308,30 @@ def _print_profiles(config: dict) -> None:
     print("\n(* = profile the GUI last used, i.e. what --use-saved-config picks)")
 
 
+def _print_detected_cards() -> None:
+    cards = detect_sd_cards()
+    if not cards:
+        print("No mounted EverDrive SD cards detected.")
+        return
+    print("Detected EverDrive SD cards:")
+    for mount, os_dir, label in cards:
+        print(f"  {mount}  [{os_dir}]  {label}")
+
+
+def _print_snapshots(source: str, hacks: str) -> None:
+    backup_root = SyncEngine._backup_root(source, hacks)  # pylint: disable=protected-access
+    if not backup_root:
+        print("No valid source or hacks folder supplied to look up backups.")
+        return
+    snaps = list_backup_snapshots(backup_root)
+    if not snaps:
+        print(f"No backup snapshots found in {backup_root}.")
+        return
+    print(f"Backup snapshots in {backup_root} (newest first):")
+    for name in reversed(snaps):
+        print(f"  {name}")
+
+
 def run_cli(argv=None) -> int:
     """Run the sync in CLI/headless mode. Returns 0 on success, 1 on error."""
     parser = build_arg_parser()
@@ -311,11 +340,20 @@ def run_cli(argv=None) -> int:
     if args.list_profiles:
         _print_profiles(config)
         return 0
+    if args.detect_sd:
+        _print_detected_cards()
+        return 0
     if args.profile and args.profile not in config["Profiles"]:
         parser.error(
             f"unknown profile {args.profile!r}; saved profiles: "
             + ", ".join(profile_names(config)))
     headless_app = HeadlessApp(args, config)
+    if args.list_snapshots:
+        _print_snapshots(
+            headless_app.txt_source.get().strip(),
+            headless_app.txt_hacks.get().strip(),
+        )
+        return 0
     if args.profile or args.use_saved_config:
         print(f"Using profile: {headless_app.active_profile}")
     if not headless_app.txt_dest.get().strip():

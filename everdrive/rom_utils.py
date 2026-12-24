@@ -70,13 +70,21 @@ def get_fuzzy_title(base_name):
     return t.strip().lower()
 
 
-def get_best_region_games(files, usa=True, world=True, eur=True, jpn=True):
+def get_best_region_games(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    files, usa=True, world=True, eur=True, jpn=True,
+    exclude_betas=False, exclude_unlicensed=False,
+):
     """Select the single best ROM per title using region, revision, and status priority."""
     best_games = []
     grouped = {}
 
     for f in files:
-        clean = get_clean_rom_name(f.stem)
+        name = f.stem
+        if exclude_betas and re.search(r'(?i)\((Beta|Proto|Demo|Sample)\b', name):
+            continue
+        if exclude_unlicensed and re.search(r'(?i)\((Unl|Pirate|Aftermarket)\b', name):
+            continue
+        clean = get_clean_rom_name(name)
         if clean not in grouped:
             grouped[clean] = []
         grouped[clean].append(f)
@@ -150,6 +158,9 @@ KNOWN_SERIES = [
     "Metal Gear", "Ghosts 'n Goblins", "Gex", "Earthworm Jim", "Bionic Commando",
     "Double Dragon", "Game & Watch", "R-Type", "Sonic", "Shantae", "Metal Slug",
     "Medabots", "Digimon", "Monster Rancher", "Micro Machines", "SimCity",
+    "Chrono", "Fire Emblem", "F-Zero", "Star Fox", "Gradius",
+    "Streets of Rage", "Shinobi", "Phantasy Star", "Golden Axe",
+    "Shining Force", "Ninja Gaiden", "Punch-Out",
 ]
 
 

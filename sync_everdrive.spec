@@ -16,7 +16,7 @@ strip_binaries = sys.platform == 'linux'
 
 datas = [('assets', 'assets')]
 binaries = []
-hiddenimports = []
+hiddenimports = ['everdrive.sync_app']
 tmp_ret = collect_all('customtkinter')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
