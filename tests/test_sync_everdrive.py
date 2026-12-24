@@ -2153,3 +2153,307 @@ def test_gbcsys_payload_unwraps_nested_os_folder(tmp_path):
     assert (dest / "ED64" / "OS64.v64").read_bytes() == b"OS64_BOOT"
     assert (dest / "ED64" / "emu" / "nes.v64").read_bytes() == b"NES_EMU"
     assert not (dest / "ED64" / "ED64").exists()
+
+
+# ------------------------------------------------------------------ #
+# Code review regression tests                                          #
+# ------------------------------------------------------------------ #
+
+def test_validation_and_space_failure_reenables_ui(tmp_path):
+    """Failed validation or free-space check must clear _sync_running and re-enable UI."""
+    from unittest.mock import patch, Mock
+    source = tmp_path / "source"
+    dest = tmp_path / "sd_card"
+    source.mkdir()
+    dest.mkdir()
+    (dest / "EDGB").mkdir()
+    (source / "Big.gbc").write_bytes(b"x" * 10_000)
+
+    ui_states = []
+
+    app = MockSyncApp(source="", dest=str(dest))
+    app.toggle_ui = ui_states.append
+    app._sync_running = True
+    with patch('tkinter.messagebox.showerror'), patch('tkinter.messagebox.askokcancel', return_value=True):
+        app.run_sync()
+    assert app._sync_running is False
+    assert ui_states == [True]
+
+    ui_states.clear()
+    app2 = MockSyncApp(source=str(source), dest=str(dest))
+    app2.toggle_ui = ui_states.append
+    app2._sync_running = True
+    with patch('everdrive.sync_app.shutil.disk_usage',
+               return_value=Mock(total=100, used=90, free=10)), \
+         patch('tkinter.messagebox.showerror'), \
+         patch('tkinter.messagebox.askokcancel', return_value=True):
+        app2.run_sync()
+    assert app2._sync_running is False
+    assert ui_states == [True]
+
+
+def test_backup_and_restore_same_sync_uses_previous_snapshot(tmp_path):
+    """Backup + Restore in the same sync must restore the prior snapshot, not the one just created."""
+    source = tmp_path / "source"
+    dest = tmp_path / "sd_card"
+    source.mkdir()
+    dest.mkdir()
+    save_dir = dest / "EDGB" / "SAVE"
+    save_dir.mkdir(parents=True)
+    (save_dir / "Game.sav").write_text("blank card save")
+    (source / "Game.gbc").write_text("rom")
+
+    old_snap = source / "Saves_Backup" / "2026-01-01_000000" / "SAVE"
+    old_snap.mkdir(parents=True)
+    (old_snap / "Game.sav").write_text("real pc backup")
+
+    app = MockSyncApp(source=str(source), dest=str(dest), backups=True, restore=True)
+    from unittest.mock import patch
+    with patch('tkinter.messagebox.showinfo'), \
+         patch('tkinter.messagebox.showerror') as mock_error, \
+         patch('tkinter.messagebox.askokcancel', return_value=True):
+        app.run_sync()
+        mock_error.assert_not_called()
+
+    assert (save_dir / "Game.sav").read_text() == "real pc backup"
+
+    # Legacy flat fallback must ignore Orphaned/ and excluded snapshots
+    shutil.rmtree(source / "Saves_Backup")
+    backup_root = source / "Saves_Backup"
+    (backup_root / "Orphaned").mkdir(parents=True)
+    (backup_root / "Orphaned" / "Orphan.sav").write_text("orphan data")
+    excluded = backup_root / "2026-12-01_000000" / "SAVE"
+    excluded.mkdir(parents=True)
+    (excluded / "Excluded.sav").write_text("excluded data")
+    (backup_root / "Flat.sav").write_text("flat data")
+    (save_dir / "Game.sav").unlink()
+
+    SyncApp.restore_saves(app, str(source), str(dest), "EDGB", exclude_snapshot=str(excluded.parent))
+    assert (save_dir / "Flat.sav").read_text() == "flat data"
+    assert not (save_dir / "Orphan.sav").exists()
+    assert not (save_dir / "Excluded.sav").exists()
+
+
+def test_hacks_only_sync_excludes_saves_backup(tmp_path):
+    """Hacks-only syncs must not copy Saves_Backup snapshots/logs onto the SD card."""
+    hacks = tmp_path / "hacks"
+    dest_reorg = tmp_path / "sd_reorg"
+    dest_bypass = tmp_path / "sd_bypass"
+    hacks.mkdir()
+    (dest_reorg / "EDGB").mkdir(parents=True)
+    (dest_bypass / "EDGB").mkdir(parents=True)
+
+    (hacks / "Cool Hack.gbc").write_text("hack rom")
+    snap = hacks / "Saves_Backup" / "2026-01-01_000000" / "SAVE"
+    snap.mkdir(parents=True)
+    (snap / "OldBackup.sav").write_text("old backup")
+    (hacks / "Saves_Backup" / "last_sync.log").write_text("log")
+
+    from unittest.mock import patch
+    with patch('tkinter.messagebox.showinfo'), \
+         patch('tkinter.messagebox.showerror') as mock_error, \
+         patch('tkinter.messagebox.askokcancel', return_value=True):
+        MockSyncApp(source="", hacks=str(hacks), dest=str(dest_reorg), reorg=True, backups=False).run_sync()
+        mock_error.assert_not_called()
+        MockSyncApp(source="", hacks=str(hacks), dest=str(dest_bypass), reorg=False, backups=False).run_sync()
+        mock_error.assert_not_called()
+
+    for dest in (dest_reorg, dest_bypass):
+        assert (dest / "[ROM Hacks]" / "Cool Hack [Hack].gbc").exists()
+        assert not list(Path(dest).rglob("Saves_Backup"))
+        assert not list(Path(dest).rglob("OldBackup.sav"))
+        assert not list(Path(dest).rglob("last_sync.log"))
+
+
+def test_fuzzy_match_rom_does_not_hijack_short_titles():
+    """Arbitrary prefix stripping must not match unrelated games, while numeric/OS prefixes still match."""
+    rom_map = {"golf": "Golf", "mario": "Mario", "zelda": "Zelda"}
+    assert SyncApp._fuzzy_match_rom("Mario Golf", rom_map) is None
+    assert SyncApp._fuzzy_match_rom("Super Mario", rom_map) is None
+    assert SyncApp._fuzzy_match_rom("001 - Zelda", rom_map) == "Zelda"
+    assert SyncApp._match_save_stem("SAVE_Zelda", rom_map) == "Zelda"
+
+
+def test_unmatched_save_not_renamed_and_edgba_metadata_not_orphaned(tmp_path):
+    """Unmatched standard saves stay untouched, and non-.gba files in edgba/gamedata are ignored."""
+    dest = tmp_path / "sd"
+    save_dir = dest / "EDGB" / "SAVE"
+    save_dir.mkdir(parents=True)
+    unmatched = save_dir / "The_Mystery_Game.sav"
+    unmatched.write_text("save")
+
+    app = MockSyncApp(dest=str(dest))
+    app.rename_sd_saves(str(dest), "EDGB", "SAVE", "RTC", {"mario": "Mario"})
+    assert unmatched.exists()
+
+    backup_root = tmp_path / "backup"
+    backup_root.mkdir()
+    gamedata = dest / "edgba" / "gamedata"
+    gamedata.mkdir(parents=True)
+    meta = gamedata / "settings.cfg"
+    meta.write_text("cfg")
+    (gamedata / "Unknown.gba").mkdir()
+
+    app2 = MockSyncApp(dest=str(dest), orphans=True)
+    app2._handle_orphaned_saves(str(dest), "edgba", "SAVE", "SAVE", {"mario": "Mario"}, str(backup_root))
+    assert meta.exists()
+    assert not (backup_root / "Orphaned" / "settings.cfg").exists()
+    assert (backup_root / "Orphaned" / "Unknown.gba").exists()
+
+
+def test_gbcsys_payload_prefers_matching_os_folder(tmp_path):
+    """Shared payload directory containing multiple OS folders must unwrap the matching OS folder."""
+    source = tmp_path / "source"
+    dest = tmp_path / "sd"
+    payload = tmp_path / "firmware"
+    source.mkdir()
+    (dest / "ED64").mkdir(parents=True)
+    (payload / "GBCSYS").mkdir(parents=True)
+    (payload / "GBCSYS" / "gbc.bin").write_bytes(b"GBC")
+    (payload / "ED64").mkdir(parents=True)
+    (payload / "ED64" / "OS64.v64").write_bytes(b"N64")
+    (source / "Mario.z64").write_bytes(b"ROM")
+
+    app = MockSyncApp(source=str(source), dest=str(dest), gbcsys=str(payload), backups=False)
+    from unittest.mock import patch
+    with patch('tkinter.messagebox.showinfo'), \
+         patch('tkinter.messagebox.showerror') as mock_error, \
+         patch('tkinter.messagebox.askokcancel', return_value=True):
+        app.run_sync()
+        mock_error.assert_not_called()
+
+    assert (dest / "ED64" / "OS64.v64").read_bytes() == b"N64"
+    assert not (dest / "ED64" / "gbc.bin").exists()
+
+
+def test_clean_rom_name_hack_word_boundary_and_the_with_tags():
+    assert get_clean_rom_name("Shack (USA)") == "Shack"
+    assert get_clean_rom_name("Whack-a-Mole (USA)") == "Whack-a-Mole"
+    assert get_clean_rom_name("Pokemon [Hack]", preserve_tags=True) == "Pokemon [Hack]"
+    assert get_clean_rom_name("The Legend of Zelda (USA)", preserve_tags=True) == "Legend of Zelda, The (USA)"
+    assert get_clean_rom_name("The Legend of Zelda") == "Legend of Zelda, The"
+
+
+def test_1g1r_beta_penalty_revisions_and_multiregion():
+    beta_vs_retail = [
+        Path("Game (USA) (Beta).gb"),
+        Path("Game (USA).gb"),
+    ]
+    assert get_best_region_games(beta_vs_retail) == [Path("Game (USA).gb")]
+
+    revs = [
+        Path("Game (USA) (Rev 2).gb"),
+        Path("Game (USA) (Rev 3).gb"),
+        Path("Game (USA) (Rev 1).gb"),
+    ]
+    assert get_best_region_games(revs) == [Path("Game (USA) (Rev 3).gb")]
+
+    multi_region = [
+        Path("Game (Japan).gb"),
+        Path("Game (Japan, USA).gb"),
+    ]
+    assert get_best_region_games(multi_region) == [Path("Game (Japan, USA).gb")]
+
+
+def test_cross_system_roms_not_leaked_as_other_files(tmp_path):
+    source = tmp_path / "source"
+    dest = tmp_path / "sd"
+    source.mkdir()
+    (dest / "EDGB").mkdir(parents=True)
+    (source / "Game.gbc").write_text("gbc")
+    (source / "Advance.gba").write_text("gba")
+    (source / "SixtyFour.z64").write_text("n64")
+    (source / "readme.txt").write_text("hi")
+
+    app = MockSyncApp(source=str(source), dest=str(dest), backups=False)
+    from unittest.mock import patch
+    with patch('tkinter.messagebox.showinfo'), \
+         patch('tkinter.messagebox.showerror') as mock_error, \
+         patch('tkinter.messagebox.askokcancel', return_value=True):
+        app.run_sync()
+        mock_error.assert_not_called()
+
+    assert (dest / "GBC" / "Game.gbc").exists()
+    assert (dest / "readme.txt").exists()
+    assert not list(Path(dest).rglob("*.gba"))
+    assert not list(Path(dest).rglob("*.z64"))
+
+
+def test_free_space_bypass_incremental_not_blocked(tmp_path):
+    source = tmp_path / "source"
+    dest = tmp_path / "sd"
+    source.mkdir()
+    (dest / "EDGB").mkdir(parents=True)
+    rom_src = source / "Game.gbc"
+    rom_src.write_bytes(b"X" * 10_000)
+    rom_dst = dest / "Game.gbc"
+    shutil.copy2(rom_src, rom_dst)
+
+    app = MockSyncApp(source=str(source), dest=str(dest), reorg=False, backups=False)
+    from unittest.mock import patch, Mock
+    with patch('everdrive.sync_app.shutil.disk_usage',
+               return_value=Mock(total=15_000, used=10_000, free=5_000)), \
+         patch('tkinter.messagebox.showinfo'), \
+         patch('tkinter.messagebox.showerror') as mock_error, \
+         patch('tkinter.messagebox.askokcancel', return_value=True):
+        app.run_sync()
+        mock_error.assert_not_called()
+
+
+def test_extract_zips_preserves_mtime_and_avoids_name_collision(tmp_path):
+    import zipfile
+    import time
+    source = tmp_path / "source"
+    source.mkdir()
+    z1 = source / "pack1.zip"
+    z2 = source / "pack2.zip"
+    old_dt = (2020, 5, 10, 12, 30, 0)
+    with zipfile.ZipFile(z1, "w") as zf:
+        info = zipfile.ZipInfo("game.gb", date_time=old_dt)
+        zf.writestr(info, b"ROM1")
+    with zipfile.ZipFile(z2, "w") as zf:
+        info = zipfile.ZipInfo("game.gb", date_time=old_dt)
+        zf.writestr(info, b"ROM2")
+
+    app = MockSyncApp(source=str(source), zip=True)
+    temp_dir = app._extract_zips(str(source), {".gb"})
+    assert temp_dir is not None
+    try:
+        extracted = list(Path(temp_dir).rglob("game.gb"))
+        assert len(extracted) == 2
+        assert sorted(p.read_bytes() for p in extracted) == [b"ROM1", b"ROM2"]
+        for p in extracted:
+            assert time.time() - p.stat().st_mtime > 86400 * 365
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def test_cli_bidirectional_profile_overrides(tmp_path):
+    from sync_everdrive import build_arg_parser, HeadlessApp
+    cfg = {
+        "ActiveProfile": "GB",
+        "Profiles": {
+            "GB": {
+                "Source": "/s", "Dest": "/d",
+                "Options": {"VerifyWrites": True, "TypeFolders": False, "OneGameOneRom": True},
+            }
+        },
+    }
+    args = build_arg_parser().parse_args([
+        "--profile", "GB", "--no-verify", "--type", "--no-1g1r",
+    ])
+    app = HeadlessApp(args, cfg)
+    assert app.chk_verify_var.get() is False
+    assert app.chk_type_var.get() is True
+    assert app.chk_1g1r_var.get() is False
+
+
+def test_profile_case_only_rename():
+    from everdrive.profiles import blank_profile, normalize_config, rename_profile
+    cfg = normalize_config({"Profiles": {"gb": blank_profile()}, "ActiveProfile": "gb"})
+    assert rename_profile(cfg, "gb", "GB") is True
+    assert list(cfg["Profiles"]) == ["GB"]
+    assert cfg["ActiveProfile"] == "GB"
+    # Case-insensitive collision with another profile must still be rejected
+    cfg["Profiles"]["n64"] = blank_profile()
+    assert rename_profile(cfg, "GB", "N64") is False
